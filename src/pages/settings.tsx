@@ -559,7 +559,7 @@ export function SettingsPage({
       <section>
         <h3 className="text-lg font-semibold mb-0">Start on Login</h3>
         <p className="text-sm text-muted-foreground mb-2">
-          QuotaQuack starts when you sign in
+          QuackQuota starts when you sign in
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox

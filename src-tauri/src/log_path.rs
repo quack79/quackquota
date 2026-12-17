@@ -22,11 +22,11 @@ mod tests {
 
     #[test]
     fn builds_log_file_path_from_log_dir() {
-        let path = log_file_path(&PathBuf::from("/logs/quotaquack"), "QuotaQuack");
+        let path = log_file_path(&PathBuf::from("/logs/quackquota"), "QuackQuota");
 
         assert_eq!(
             path,
-            PathBuf::from("/logs/quotaquack/QuotaQuack.log")
+            PathBuf::from("/logs/quackquota/QuackQuota.log")
         );
     }
 }

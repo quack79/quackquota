@@ -1,23 +1,28 @@
-//! One-time migration from the OpenUsage app identifier to QuotaQuack.
+//! One-time migration from the QuotaQuack and OpenUsage app identifiers to QuackQuota.
 //!
-//! The rebrand changed the Tauri `identifier` from `com.mesomya.openusage` to
-//! `com.quack79.quotaquack`. Tauri derives the app data directory from the
-//! identifier (`%APPDATA%\<identifier>` on Windows), so without this step an
-//! existing user would start with default settings, an empty usage cache and
-//! no plugin data.
+//! The rebrands changed the Tauri `identifier` from `com.mesomya.openusage` to
+//! `com.quack79.quotaquack` and then to `com.quack79.quackquota`. Tauri derives
+//! the app data directory from the identifier (`%APPDATA%\<identifier>` on
+//! Windows), so without this step an existing user would start with default
+//! settings, an empty usage cache and no plugin data.
 //!
-//! On first launch the legacy directory is copied (never moved or deleted)
-//! into the new one, then a marker file is written so the copy never runs
-//! again. Files that already exist in the new directory are left untouched.
+//! On first launch the newest legacy directory that exists is copied (never
+//! moved or deleted) into the new one, then a marker file is written so the
+//! copy never runs again. Files that already exist in the new directory are
+//! left untouched.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The identifier QuotaQuack for Windows shipped with.
+pub const LEGACY_QUOTAQUACK_IDENTIFIER: &str = "com.quack79.quotaquack";
 /// The identifier OpenUsage for Windows shipped with.
-pub const LEGACY_IDENTIFIER: &str = "com.mesomya.openusage";
+pub const LEGACY_OPENUSAGE_IDENTIFIER: &str = "com.mesomya.openusage";
+/// Legacy directories in preference order: newest rename first.
+const LEGACY_IDENTIFIERS: [&str; 2] = [LEGACY_QUOTAQUACK_IDENTIFIER, LEGACY_OPENUSAGE_IDENTIFIER];
 /// Written into the new app data directory once migration has been decided.
-pub const MARKER_FILE_NAME: &str = ".migrated-from-openusage";
+pub const MARKER_FILE_NAME: &str = ".migrated-from-legacy";
 /// The settings store file (tauri-plugin-store, relative to app data).
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
@@ -25,7 +30,7 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 pub enum MigrationOutcome {
     /// The marker exists: a previous launch already handled migration.
     AlreadyDone,
-    /// No OpenUsage data directory exists next to the new one.
+    /// No legacy data directory exists next to the new one.
     NothingToMigrate,
     /// The new directory already had its own settings, so nothing was copied.
     SkippedExistingSettings,
@@ -33,20 +38,24 @@ pub enum MigrationOutcome {
     Migrated { from: PathBuf, files: usize },
 }
 
-/// The legacy data directory that sits next to `new_dir`
-/// (both live under the same roaming AppData folder).
+/// The newest legacy data directory that exists next to `new_dir`
+/// (all live under the same roaming AppData folder).
 pub fn legacy_dir_for(new_dir: &Path) -> Option<PathBuf> {
-    new_dir.parent().map(|parent| parent.join(LEGACY_IDENTIFIER))
+    let parent = new_dir.parent()?;
+    LEGACY_IDENTIFIERS
+        .iter()
+        .map(|identifier| parent.join(identifier))
+        .find(|dir| dir.is_dir())
 }
 
-/// Copies OpenUsage's app data into `new_dir` once. Safe to call on every launch.
+/// Copies legacy app data into `new_dir` once. Safe to call on every launch.
 pub fn migrate_app_data(new_dir: &Path) -> io::Result<MigrationOutcome> {
     let marker = new_dir.join(MARKER_FILE_NAME);
     if marker.exists() {
         return Ok(MigrationOutcome::AlreadyDone);
     }
 
-    let Some(legacy_dir) = legacy_dir_for(new_dir).filter(|dir| dir.is_dir()) else {
+    let Some(legacy_dir) = legacy_dir_for(new_dir) else {
         return Ok(MigrationOutcome::NothingToMigrate);
     };
 
@@ -66,7 +75,7 @@ pub fn migrate_app_data(new_dir: &Path) -> io::Result<MigrationOutcome> {
         &marker,
         format!(
             "Settings and data were checked for migration from {}.\n\
-             The OpenUsage folder was left in place; it is safe to delete once QuotaQuack works.\n",
+             The legacy folder was left in place; it is safe to delete once QuackQuota works.\n",
             legacy_dir.display()
         ),
     )?;
@@ -92,42 +101,56 @@ fn copy_dir_missing_only(src: &Path, dst: &Path) -> io::Result<usize> {
     Ok(copied)
 }
 
-/// Windows: after migrating, hand "start on login" over to QuotaQuack by
-/// removing OpenUsage's own `HKCU\...\Run` value, so the old app does not
-/// also start at sign-in. Only the value named `OpenUsage` whose command
-/// points at an OpenUsage executable is removed. QuotaQuack's own value is
-/// created by the autostart reconcile step in `lib.rs`.
+/// Windows: after migrating, hand "start on login" over to QuackQuota by
+/// removing QuotaQuack's and OpenUsage's own `HKCU\...\Run` values, so an old
+/// app does not also start at sign-in. Only values named `QuotaQuack` or
+/// `OpenUsage` whose command points at that app's executable are removed.
+/// QuackQuota's own value is created by the autostart reconcile step in
+/// `lib.rs`.
 #[cfg(target_os = "windows")]
-pub fn remove_legacy_autostart_entry() {
+pub fn remove_legacy_autostart_entries() {
+    remove_legacy_autostart_entry("QuotaQuack", "quotaquack");
+    remove_legacy_autostart_entry("OpenUsage", "openusage");
+}
+
+#[cfg(target_os = "windows")]
+fn remove_legacy_autostart_entry(value_name: &str, exe_hint: &str) {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const LEGACY_VALUE: &str = "OpenUsage";
 
     let query = Command::new("reg")
-        .args(["query", RUN_KEY, "/v", LEGACY_VALUE])
+        .args(["query", RUN_KEY, "/v", value_name])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     let Ok(query) = query else {
         return;
     };
     let stdout = String::from_utf8_lossy(&query.stdout).to_lowercase();
-    if !query.status.success() || !stdout.contains("openusage") || !stdout.contains(".exe") {
+    if !query.status.success() || !stdout.contains(exe_hint) || !stdout.contains(".exe") {
         return;
     }
 
     match Command::new("reg")
-        .args(["delete", RUN_KEY, "/v", LEGACY_VALUE, "/f"])
+        .args(["delete", RUN_KEY, "/v", value_name, "/f"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
     {
         Ok(status) if status.success() => {
-            log::info!("migration: removed legacy OpenUsage start-on-login entry")
+            log::info!("migration: removed legacy {} start-on-login entry", value_name)
         }
-        Ok(status) => log::warn!("migration: removing legacy autostart entry exited with {}", status),
-        Err(e) => log::warn!("migration: removing legacy autostart entry failed: {}", e),
+        Ok(status) => log::warn!(
+            "migration: removing legacy {} autostart entry exited with {}",
+            value_name,
+            status
+        ),
+        Err(e) => log::warn!(
+            "migration: removing legacy {} autostart entry failed: {}",
+            value_name,
+            e
+        ),
     }
 }
 
@@ -136,12 +159,14 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    const CURRENT_IDENTIFIER: &str = "com.quack79.quackquota";
+
     fn temp_root(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("time")
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("quotaquack-migration-{}-{}", label, nanos));
+        let root = std::env::temp_dir().join(format!("quackquota-migration-{}-{}", label, nanos));
         fs::create_dir_all(&root).expect("create temp root");
         root
     }
@@ -152,12 +177,12 @@ mod tests {
     }
 
     #[test]
-    fn copies_legacy_data_and_writes_marker() {
+    fn copies_quotaquack_data_and_writes_marker() {
         let root = temp_root("copy");
-        let legacy = root.join(LEGACY_IDENTIFIER);
+        let legacy = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
         write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
         write(&legacy.join("plugins_data").join("codex").join("state.json"), "{}");
-        let new_dir = root.join("com.quack79.quotaquack");
+        let new_dir = root.join(CURRENT_IDENTIFIER);
 
         let outcome = migrate_app_data(&new_dir).expect("migrate");
 
@@ -180,10 +205,59 @@ mod tests {
     }
 
     #[test]
+    fn prefers_quotaquack_data_over_openusage() {
+        let root = temp_root("prefer");
+        write(
+            &root.join(LEGACY_QUOTAQUACK_IDENTIFIER).join("settings.json"),
+            r#"{"source":"quotaquack"}"#,
+        );
+        write(
+            &root.join(LEGACY_OPENUSAGE_IDENTIFIER).join("settings.json"),
+            r#"{"source":"openusage"}"#,
+        );
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+
+        let outcome = migrate_app_data(&new_dir).unwrap();
+
+        assert!(matches!(
+            outcome,
+            MigrationOutcome::Migrated { from, .. } if from.ends_with(LEGACY_QUOTAQUACK_IDENTIFIER)
+        ));
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"source":"quotaquack"}"#
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn falls_back_to_openusage_data() {
+        let root = temp_root("openusage");
+        let legacy = root.join(LEGACY_OPENUSAGE_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+
+        let outcome = migrate_app_data(&new_dir).unwrap();
+
+        assert_eq!(
+            outcome,
+            MigrationOutcome::Migrated {
+                from: legacy,
+                files: 1
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"startOnLogin":true}"#
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn runs_only_once() {
         let root = temp_root("once");
-        write(&root.join(LEGACY_IDENTIFIER).join("settings.json"), "{}");
-        let new_dir = root.join("com.quack79.quotaquack");
+        write(&root.join(LEGACY_QUOTAQUACK_IDENTIFIER).join("settings.json"), "{}");
+        let new_dir = root.join(CURRENT_IDENTIFIER);
 
         assert!(matches!(
             migrate_app_data(&new_dir).unwrap(),
@@ -202,8 +276,11 @@ mod tests {
     #[test]
     fn keeps_existing_new_settings() {
         let root = temp_root("existing");
-        write(&root.join(LEGACY_IDENTIFIER).join("settings.json"), r#"{"old":true}"#);
-        let new_dir = root.join("com.quack79.quotaquack");
+        write(
+            &root.join(LEGACY_QUOTAQUACK_IDENTIFIER).join("settings.json"),
+            r#"{"old":true}"#,
+        );
+        let new_dir = root.join(CURRENT_IDENTIFIER);
         write(&new_dir.join("settings.json"), r#"{"new":true}"#);
 
         assert_eq!(
@@ -221,7 +298,7 @@ mod tests {
     #[test]
     fn nothing_to_migrate_without_legacy_dir() {
         let root = temp_root("none");
-        let new_dir = root.join("com.quack79.quotaquack");
+        let new_dir = root.join(CURRENT_IDENTIFIER);
 
         assert_eq!(
             migrate_app_data(&new_dir).unwrap(),
@@ -234,10 +311,10 @@ mod tests {
     #[test]
     fn copy_skips_files_already_present() {
         let root = temp_root("partial");
-        let legacy = root.join(LEGACY_IDENTIFIER);
+        let legacy = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
         write(&legacy.join("usage-api-cache.json"), "old-cache");
         write(&legacy.join("settings.json"), "{}");
-        let new_dir = root.join("com.quack79.quotaquack");
+        let new_dir = root.join(CURRENT_IDENTIFIER);
         write(&new_dir.join("usage-api-cache.json"), "new-cache");
 
         let outcome = migrate_app_data(&new_dir).unwrap();

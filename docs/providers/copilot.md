@@ -6,7 +6,7 @@ Tracks GitHub Copilot usage quotas for both paid and free tier users.
 
 The plugin looks for a GitHub token in this order:
 
-1. **App credential store** (`OpenUsage-copilot`) — Token previously cached by the plugin. The service name predates the QuotaQuack rename and is kept so cached tokens keep working.
+1. **App credential store** (`OpenUsage-copilot`) — Token previously cached by the plugin. The service name predates the QuackQuota rename and is kept so cached tokens keep working.
 2. **GitHub CLI Keychain** (`gh:github.com`) — Token from `gh auth login`
 3. **State File** (`auth.json`) — Fallback file-based storage
 

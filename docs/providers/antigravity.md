@@ -227,9 +227,9 @@ Base URLs tried in order:
 
 ### agy keychain fallback
 
-`agy` stores its auth in the macOS Keychain under service `gemini`, account `antigravity`. QuotaQuack reads that exact account only; it does not use legacy Gemini CLI files.
+`agy` stores its auth in the macOS Keychain under service `gemini`, account `antigravity`. QuackQuota reads that exact account only; it does not use legacy Gemini CLI files.
 
-For `agy`, QuotaQuack calls:
+For `agy`, QuackQuota calls:
 
 1. `POST /v1internal:loadCodeAssist`
 2. `POST /v1internal:retrieveUserQuota`

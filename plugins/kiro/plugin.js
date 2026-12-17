@@ -221,7 +221,7 @@
     return null
   }
   function buildUserAgent(ctx) {
-    return "QuotaQuack/" + String(ctx.app && ctx.app.version ? ctx.app.version : "0.0.0")
+    return "QuackQuota/" + String(ctx.app && ctx.app.version ? ctx.app.version : "0.0.0")
   }
   function needsRefresh(ctx, authState, nowMs) {
     return ctx.util.needsRefreshByExpiry({
