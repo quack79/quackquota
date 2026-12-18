@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="branding/quotaquack-icon-512.png" alt="QuackQuota icon: a yellow duck with a usage meter on a charcoal tile" width="128" height="128">
+  <img src="branding/quackquota-icon-512.png" alt="QuackQuota icon: a white duck inside a mint progress ring on a deep-green tile" width="128" height="128">
 </p>
 
 # QuackQuota
