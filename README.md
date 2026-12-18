@@ -1,46 +1,46 @@
 <p align="center">
-  <img src="branding/quotaquack-icon-512.png" alt="QuotaQuack icon: a yellow duck with a usage meter on a charcoal tile" width="128" height="128">
+  <img src="branding/quotaquack-icon-512.png" alt="QuackQuota icon: a yellow duck with a usage meter on a charcoal tile" width="128" height="128">
 </p>
 
-# QuotaQuack
+# QuackQuota
 
-**Get your quotas in a row.** QuotaQuack helps you keep track of your AI usage and limits at a glance, right from the Windows system tray, so you can spend less time checking allowances and more time getting things done.
+**Get your quotas in a row.** QuackQuota helps you keep track of your AI usage and limits at a glance, right from the Windows system tray, so you can spend less time checking allowances and more time getting things done.
 
-[![Latest release](https://img.shields.io/github/v/release/quack79/quotaquack?label=Download&color=2ea44f)](https://github.com/quack79/quotaquack/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/quack79/quackquota?label=Download&color=2ea44f)](https://github.com/quack79/quackquota/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 
 > ### 🦆 An unofficial Windows fork of [OpenUsage](https://github.com/robinebers/openusage) by [Robin Ebers](https://github.com/robinebers)
 >
-> [**OpenUsage**](https://github.com/robinebers/openusage) is a macOS menu-bar app that tracks your AI coding‑subscription usage. **QuotaQuack is an unofficial, community‑built fork of it for Windows** — it brings that app to the Windows **system tray**, keeping the UI, UX, and providers, and changing what is different between macOS and Windows.
+> [**OpenUsage**](https://github.com/robinebers/openusage) is a macOS menu-bar app that tracks your AI coding‑subscription usage. **QuackQuota is an unofficial, community‑built fork of it for Windows** — it brings that app to the Windows **system tray**, keeping the UI, UX, and providers, and changing what is different between macOS and Windows.
 >
-> **The original design, the providers, the plugin system, and the idea are Robin Ebers' work** ([github.com/robinebers/openusage](https://github.com/robinebers/openusage)). QuotaQuack is not affiliated with, endorsed by, or supported by the OpenUsage project. It uses its own name and logo, as the upstream [trademark policy](https://github.com/robinebers/openusage/blob/main/TRADEMARK.md) asks of forks.
+> **The original design, the providers, the plugin system, and the idea are Robin Ebers' work** ([github.com/robinebers/openusage](https://github.com/robinebers/openusage)). QuackQuota is not affiliated with, endorsed by, or supported by the OpenUsage project. It uses its own name and logo, as the upstream [trademark policy](https://github.com/robinebers/openusage/blob/main/TRADEMARK.md) asks of forks.
 >
-> This fork was previously published as "OpenUsage for Windows". See [Upgrading from OpenUsage for Windows](#upgrading-from-openusage-for-windows).
+> This fork was previously named "QuotaQuack", and before that "OpenUsage for Windows". See [Upgrading from QuotaQuack or OpenUsage for Windows](#upgrading-from-quotaquack-or-openusage-for-windows).
 
 ## ⬇ Download & install
 
-[**Download the latest release**](https://github.com/quack79/quotaquack/releases/latest) — Windows 10 / 11, 64‑bit.
+[**Download the latest release**](https://github.com/quack79/quackquota/releases/latest) — Windows 10 / 11, 64‑bit.
 
-1. Grab **`QuotaQuack_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/quack79/quotaquack/releases/latest) and run it.
+1. Grab **`QuackQuota_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/quack79/quackquota/releases/latest) and run it.
 2. Windows SmartScreen may warn that the publisher is unverified (the installer isn't code‑signed) — click **More info → Run anyway**.
 3. The app lands in your **system tray** (bottom‑right, by the clock — click the `^` to find it the first time, then drag it onto the taskbar to pin it).
 4. Press **Ctrl + Shift + U** anywhere, or click the tray icon, to open the panel.
 
 The app **auto‑updates** itself, and can **start on login** (Settings → *Start on login*). Windows 11 already has the WebView2 runtime it needs; on Windows 10 the installer pulls it in if it's missing.
 
-### Upgrading from OpenUsage for Windows
+### Upgrading from QuotaQuack or OpenUsage for Windows
 
-QuotaQuack installs as a new app next to the old one (new name, new install folder, new app ID `com.quack79.quotaquack`). On its first start it copies your old settings, provider order, cached usage and plugin data from `%APPDATA%\com.mesomya.openusage` into its own folder, so nothing needs setting up again. The old folder is left untouched.
+QuackQuota installs as a new app next to the old one (new name, new install folder, new app ID `com.quack79.quackquota`). On its first start it copies your old settings, provider order, cached usage and plugin data from `%APPDATA%\com.quack79.quotaquack` (or, if you never installed QuotaQuack, from `%APPDATA%\com.mesomya.openusage`) into its own folder, so nothing needs setting up again. The old folder is left untouched.
 
-- If *Start on login* was on, QuotaQuack takes it over and removes the old OpenUsage start‑up entry, so only one app starts.
-- A proxy config in `~/.openusage/config.json` is still read until you create `~/.quotaquack/config.json`.
-- Once QuotaQuack works, uninstall **OpenUsage** from *Settings → Apps*. You can then delete `%APPDATA%\com.mesomya.openusage` if you like.
+- If *Start on login* was on, QuackQuota takes it over and removes the old QuotaQuack (or OpenUsage) start‑up entry, so only one app starts.
+- A proxy config in `~/.quackquota/config.json` is preferred; if it does not exist, a pre-rename `~/.quotaquack/config.json` or `~/.openusage/config.json` is still read.
+- Once QuackQuota works, uninstall **QuotaQuack** (or **OpenUsage**) from *Settings → Apps*. You can then delete `%APPDATA%\com.quack79.quotaquack` (or `%APPDATA%\com.mesomya.openusage`) if you like.
 
 ## What it does
 
-QuotaQuack lives in your system tray and shows how much of your AI coding subscriptions you've used — progress bars, badges, and clear labels. No mental math required.
+QuackQuota lives in your system tray and shows how much of your AI coding subscriptions you've used — progress bars, badges, and clear labels. No mental math required.
 
 - **One glance.** All your AI tools in one panel.
 - **Always up‑to‑date.** Refreshes automatically on a schedule you pick, even while the panel is closed.
@@ -91,9 +91,9 @@ App Nap handling, the macOS activation policy, and other macOS‑only code are c
 
 ## Credits & acknowledgements
 
-QuotaQuack is an unofficial Windows fork of **[OpenUsage](https://github.com/robinebers/openusage)** by **[Robin Ebers](https://github.com/robinebers)**. The design, the provider integrations, the plugin system, and the entire concept come from the original macOS project — full credit and thanks to Robin and the upstream contributors.
+QuackQuota is an unofficial Windows fork of **[OpenUsage](https://github.com/robinebers/openusage)** by **[Robin Ebers](https://github.com/robinebers)**. The design, the provider integrations, the plugin system, and the entire concept come from the original macOS project — full credit and thanks to Robin and the upstream contributors.
 
-"OpenUsage" and its logo are the upstream project's name and brand. They are used here only to say where QuotaQuack comes from; QuotaQuack has its own name and duck logo (see [BRANDING.md](BRANDING.md)). This is a personal/community build, shared as‑is — not officially affiliated with, endorsed by, or supported by the upstream project.
+"OpenUsage" and its logo are the upstream project's name and brand. They are used here only to say where QuackQuota comes from; QuackQuota has its own name and duck logo (see [BRANDING.md](BRANDING.md)). This is a personal/community build, shared as‑is — not officially affiliated with, endorsed by, or supported by the upstream project.
 
 Some internal names still say `openusage` because they are part of the plugin API or of data that existing installs already have, for example the `globalThis.__openusage_plugin` plugin entry point and the `OpenUsage-copilot` credential name.
 
@@ -138,7 +138,7 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1   # Rust tes
 Generate an updater key pair once and keep the private key secret:
 
 ```powershell
-npm run tauri signer generate -- -w quotaquack.key
+npm run tauri signer generate -- -w quackquota.key
 ```
 
 Put the public key in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and add the private key as the `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions secret (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Pushing a `vX.Y.Z` tag then builds, signs, and publishes a release via `.github/workflows/publish.yml`.

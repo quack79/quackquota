@@ -194,7 +194,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
         // Reset the tooltip so it doesn't keep showing a stale provider summary
         // after the user disables every provider.
         if let Some(tray) = app_handle.tray_by_id("tray") {
-            let _ = tray.set_tooltip(Some("QuotaQuack"));
+            let _ = tray.set_tooltip(Some("QuackQuota"));
         }
         return;
     }
@@ -223,7 +223,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
 
     if let Some(tray) = app_handle.tray_by_id("tray") {
         let tooltip = if summary.is_empty() {
-            "QuotaQuack".to_string()
+            "QuackQuota".to_string()
         } else {
             summary.join("\n")
         };
@@ -644,9 +644,9 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
-/// Runs the one-time OpenUsage → QuotaQuack data migration (see
+/// Runs the one-time QuotaQuack/OpenUsage → QuackQuota data migration (see
 /// `legacy_migration`). Failures are logged and never block startup.
-fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
+fn migrate_from_legacy(app_handle: &tauri::AppHandle) {
     use tauri::Manager;
 
     let Ok(app_data_dir) = app_handle.path().app_data_dir() else {
@@ -659,9 +659,10 @@ fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
                 files,
                 plugin_engine::host_api::redact_log_message(&from.display().to_string())
             );
-            // If the user had "start on login" on, QuotaQuack takes it over
+            // If the user had "start on login" on, QuackQuota takes it over
             // (the autostart reconcile step registers it), so drop the old
-            // OpenUsage entry rather than launching both apps at sign-in.
+            // QuotaQuack/OpenUsage entries rather than launching both apps at
+            // sign-in.
             #[cfg(target_os = "windows")]
             {
                 let start_on_login = std::fs::read_to_string(app_data_dir.join("settings.json"))
@@ -670,7 +671,7 @@ fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
                     .and_then(|v| v.get("startOnLogin").and_then(|b| b.as_bool()))
                     .unwrap_or(false);
                 if start_on_login {
-                    legacy_migration::remove_legacy_autostart_entry();
+                    legacy_migration::remove_legacy_autostart_entries();
                 }
             }
         }
@@ -770,12 +771,12 @@ pub fn run() {
             use tauri::Manager;
 
             let version = app.package_info().version.to_string();
-            log::info!("QuotaQuack v{} starting", version);
+            log::info!("QuackQuota v{} starting", version);
 
-            // One-time copy of OpenUsage's settings and data into the new app
-            // data directory (the identifier changed in the rebrand). Must run
-            // before anything opens the settings store.
-            migrate_from_openusage(app.handle());
+            // One-time copy of QuotaQuack's (or OpenUsage's) settings and data
+            // into the new app data directory (the identifier changed in the
+            // rebrand). Must run before anything opens the settings store.
+            migrate_from_legacy(app.handle());
 
             // Load config early (lazy init via OnceLock, zero-cost after)
             let _proxy = config::get_resolved_proxy();

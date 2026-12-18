@@ -1,4 +1,4 @@
-# QuotaQuack — Brand guidelines
+# QuackQuota — Brand guidelines
 
 **Get your quotas in a row.**
 
@@ -6,18 +6,18 @@ Version 1.0 · Proposed brand direction · December 2026
 
 ## 1. Brand identity
 
-QuotaQuack is a lightweight Windows desktop utility for monitoring AI service usage, remaining allowances and reset windows. It helps users understand their available capacity at a glance, without interrupting their workflow.
+QuackQuota is a lightweight Windows desktop utility for monitoring AI service usage, remaining allowances and reset windows. It helps users understand their available capacity at a glance, without interrupting their workflow.
 
 | Element | Standard |
 |---|---|
-| Product name | QuotaQuack |
+| Product name | QuackQuota |
 | Primary tagline | Get your quotas in a row. |
 | Descriptive subtitle | AI usage monitoring for Windows |
-| Repository slug | `quotaquack` |
-| Executable name | `QuotaQuack.exe` |
+| Repository slug | `quackquota` |
+| Executable name | `QuackQuota.exe` |
 | Mascot | Quacky (proposed) |
 
-Always write the product name as **QuotaQuack** in user-facing text. Use `quotaquack` for lowercase technical identifiers where appropriate. Do not use Quota Quack, Quotaquack or QUOTAQUACK as the standard display name.
+Always write the product name as **QuackQuota** in user-facing text. Use `quackquota` for lowercase technical identifiers where appropriate. Do not use Quack Quota, Quackquota or QUOTAQUACK as the standard display name.
 
 ## 2. Positioning and personality
 
@@ -29,11 +29,11 @@ The brand is friendly, lightweight, practical and quietly playful. The duck give
 
 Suggested short description:
 
-> QuotaQuack brings your AI usage, remaining allowances and reset windows together in one convenient Windows desktop utility.
+> QuackQuota brings your AI usage, remaining allowances and reset windows together in one convenient Windows desktop utility.
 
 Suggested README introduction:
 
-> **Get your quotas in a row.** QuotaQuack helps you keep track of your AI usage and limits at a glance, so you can spend less time checking allowances and more time getting things done.
+> **Get your quotas in a row.** QuackQuota helps you keep track of your AI usage and limits at a glance, so you can spend less time checking allowances and more time getting things done.
 
 ## 3. Visual identity
 
@@ -63,7 +63,7 @@ The primary logo concept is a simple side-profile yellow duck facing right, with
 
 - Primary app icon: yellow duck on a rounded charcoal tile.
 - Secondary mark: standalone duck silhouette on transparent background.
-- Wordmark: QuotaQuack in a clean semibold sans-serif.
+- Wordmark: QuackQuota in a clean semibold sans-serif.
 - Small icon: simplified duck silhouette, omitting meter details where they become illegible.
 - Leave at least 10% of the icon canvas as clear space around the mark; avoid clipping the bill or tail.
 - Avoid gradients, tiny text, fine outlines and excessive detail in small icons.
@@ -122,7 +122,7 @@ branding/
   # Future: production logos, tray assets and export specifications
 ```
 
-When migrating from OpenUsage Windows, audit the following before shipping:
+When migrating from QuotaQuack or OpenUsage Windows, audit the following before shipping:
 
 - README, screenshots, documentation, website, release notes and badges.
 - Display name, window titles, tray tooltips, About dialog and notifications.
@@ -135,11 +135,11 @@ Do not blindly rename persistent identifiers. Review compatibility with existing
 
 ## 8. Naming and legal status
 
-QuotaQuack is the selected creative name, not a legally cleared trademark. Preliminary searches shared during naming showed no obvious exact-match application or public GitHub repository; this does not establish availability or non-infringement. Domain availability is unverified.
+QuackQuota is the selected creative name, not a legally cleared trademark. Preliminary searches shared during naming showed no obvious exact-match application or public GitHub repository; this does not establish availability or non-infringement. Domain availability is unverified.
 
 Before public release, check relevant trademark registers (UK IPO, EUIPO and USPTO as appropriate), confusingly similar names, GitHub, app stores and domain registrations. Review the original project's licence and trademark requirements. Do not imply affiliation with upstream projects or AI service providers. Use provider names only as necessary to accurately identify supported services.
 
-Potential domains to investigate: `quotaquack.com`, `quotaquack.app`, `quotaquack.dev`.
+Potential domains to investigate: `quackquota.com`, `quackquota.app`, `quackquota.dev`.
 
 ## 9. Brand acceptance checklist
 

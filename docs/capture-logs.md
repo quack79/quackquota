@@ -1,6 +1,6 @@
 # How to Capture Logs for a Bug Report
 
-Use this when QuotaQuack is not working and you need to share debug info.
+Use this when QuackQuota is not working and you need to share debug info.
 
 - Audience: non-technical users
 - Time: ~2 minutes
@@ -8,12 +8,12 @@ Use this when QuotaQuack is not working and you need to share debug info.
 
 ## 1) Set log level to Debug
 
-1. In the Windows system tray (by the clock), find the QuotaQuack icon.
+1. In the Windows system tray (by the clock), find the QuackQuota icon.
 2. Right-click it.
 3. Open `Debug Level`.
 4. Select `Debug`.
 
-If QuotaQuack does not open at all, skip this step and continue.
+If QuackQuota does not open at all, skip this step and continue.
 
 ## 2) Reproduce the issue once
 
@@ -27,16 +27,16 @@ If QuotaQuack does not open at all, skip this step and continue.
 2. Paste this path:
 
 ```text
-%LOCALAPPDATA%\com.quack79.quotaquack\logs
+%LOCALAPPDATA%\com.quack79.quackquota\logs
 ```
 
 3. Press `Enter`.
 
-Versions released before the QuotaQuack rename logged to `%LOCALAPPDATA%\com.mesomya.openusage\logs` instead.
+Versions released before the QuackQuota rename logged to `%LOCALAPPDATA%\com.quack79.quotaquack\logs`, and versions before the QuotaQuack rename logged to `%LOCALAPPDATA%\com.mesomya.openusage\logs`.
 
 ## 4) Attach log files to your GitHub issue
 
-1. Attach `QuotaQuack.log`.
+1. Attach `QuackQuota.log`.
 2. If you also see older rotated log files next to it, attach those too.
 3. Drag the files directly into your issue/comment on GitHub.
 
@@ -49,7 +49,7 @@ What I expected:
 What happened instead:
 When it happened (local time + timezone):
 Which provider was affected (Codex / Claude / Cursor / etc.):
-QuotaQuack version:
+QuackQuota version:
 ```
 
 ## Privacy note

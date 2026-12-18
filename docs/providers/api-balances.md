@@ -1,6 +1,6 @@
 # OpenRouter and CheaperInference balances
 
-Build and run this version of QuotaQuack, enable the providers in Settings, then
+Build and run this version of QuackQuota, enable the providers in Settings, then
 select each provider in the sidebar and save its API key. Saving or removing a
 key refreshes the provider automatically. Normal background refresh also applies.
 

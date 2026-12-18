@@ -3,7 +3,8 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// Proxy configuration loaded from ~/.quotaquack/config.json (or the legacy ~/.openusage/config.json)
+/// Proxy configuration loaded from ~/.quackquota/config.json (falling back to the
+/// pre-rename ~/.quotaquack/config.json and ~/.openusage/config.json)
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProxyConfig {
     pub enabled: bool,
@@ -32,20 +33,25 @@ pub fn get_resolved_proxy() -> Option<&'static ResolvedProxy> {
     RESOLVED_PROXY.get_or_init(|| load_and_resolve_proxy()).as_ref()
 }
 
-/// Config file path: ~/.quotaquack/config.json, falling back to the
-/// pre-rebrand ~/.openusage/config.json when only that one exists.
+/// Config file path: ~/.quackquota/config.json, falling back to the
+/// pre-rename ~/.quotaquack/config.json and pre-rebrand ~/.openusage/config.json
+/// when only one of those exists.
 fn config_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| resolve_config_path(&home))
 }
 
 fn resolve_config_path(home: &std::path::Path) -> PathBuf {
-    let current = home.join(".quotaquack").join("config.json");
-    let legacy = home.join(".openusage").join("config.json");
-    if !current.exists() && legacy.exists() {
-        legacy
-    } else {
-        current
+    let current = home.join(".quackquota").join("config.json");
+    for legacy_dir in [".quotaquack", ".openusage"] {
+        if current.exists() {
+            break;
+        }
+        let legacy = home.join(legacy_dir).join("config.json");
+        if legacy.exists() {
+            return legacy;
+        }
     }
+    current
 }
 
 /// Loads config from disk, resolves proxy, logs result.
@@ -115,14 +121,28 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("time")
             .as_nanos();
-        let home = std::env::temp_dir().join(format!("quotaquack-config-{}-{}", label, nanos));
+        let home = std::env::temp_dir().join(format!("quackquota-config-{}-{}", label, nanos));
         std::fs::create_dir_all(&home).expect("create temp home");
         home
     }
 
     #[test]
-    fn config_path_prefers_quotaquack_dir() {
+    fn config_path_prefers_quackquota_dir() {
         let home = temp_home("prefer");
+        for dir in [".quackquota", ".quotaquack", ".openusage"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            std::fs::write(home.join(dir).join("config.json"), "{}").unwrap();
+        }
+        assert_eq!(
+            resolve_config_path(&home),
+            home.join(".quackquota").join("config.json")
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn config_path_falls_back_to_quotaquack_dir_before_openusage() {
+        let home = temp_home("quotaquack");
         for dir in [".quotaquack", ".openusage"] {
             std::fs::create_dir_all(home.join(dir)).unwrap();
             std::fs::write(home.join(dir).join("config.json"), "{}").unwrap();
@@ -147,11 +167,11 @@ mod tests {
     }
 
     #[test]
-    fn config_path_defaults_to_quotaquack_dir() {
+    fn config_path_defaults_to_quackquota_dir() {
         let home = temp_home("default");
         assert_eq!(
             resolve_config_path(&home),
-            home.join(".quotaquack").join("config.json")
+            home.join(".quackquota").join("config.json")
         );
         let _ = std::fs::remove_dir_all(home);
     }

@@ -318,7 +318,7 @@
     const headers = {
       Authorization: "Bearer " + accessToken,
       Accept: "application/json",
-      "User-Agent": "QuotaQuack",
+      "User-Agent": "QuackQuota",
     }
     if (accountId) {
       headers["ChatGPT-Account-Id"] = accountId
@@ -335,7 +335,7 @@
     const headers = {
       Authorization: "Bearer " + accessToken,
       Accept: "application/json",
-      "User-Agent": "QuotaQuack",
+      "User-Agent": "QuackQuota",
       // The dedicated endpoint scopes credits to the Codex product surface.
       "oai-product-sku": "CODEX",
       originator: "Codex Desktop",

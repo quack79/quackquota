@@ -6,7 +6,7 @@ name: Publish (Windows)
 # Required repository secrets for signed auto-updates (optional but recommended):
 #   TAURI_SIGNING_PRIVATE_KEY           contents of the minisign private key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (empty string if none)
-# Generate a key pair with: npm run tauri signer generate -- -w quotaquack.key
+# Generate a key pair with: npm run tauri signer generate -- -w quackquota.key
 
 on:
   push:

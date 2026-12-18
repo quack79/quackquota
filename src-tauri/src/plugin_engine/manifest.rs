@@ -208,7 +208,7 @@ mod tests {
             .expect("clock before unix epoch")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "quotaquack-manifest-{}-{}",
+            "quackquota-manifest-{}-{}",
             std::process::id(),
             suffix
         ));
