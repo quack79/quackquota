@@ -162,6 +162,7 @@ export function AppShell({
         : null
       if (row) {
         row.focus({ preventScroll: true })
+        row.scrollIntoView?.({ block: "nearest" })
       } else {
         titleRef.current?.focus({ preventScroll: true })
       }

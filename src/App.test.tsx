@@ -1911,6 +1911,106 @@ describe("App", () => {
     await waitFor(() => expect(restoredRow).toHaveFocus())
   })
 
+  it("keeps restored row focus and scrolls it into view after the Escape animation frame runs", async () => {
+    const pendingFrames: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      pendingFrames.push(callback)
+      return pendingFrames.length
+    })
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    try {
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      state.probeHandlers?.onResult({
+        providerId: "a",
+        displayName: "Alpha",
+        iconUrl: "icon-a",
+        lines: [{ type: "text", label: "Now", value: "A" }],
+      })
+      state.probeHandlers?.onResult({
+        providerId: "b",
+        displayName: "Beta",
+        iconUrl: "icon-b",
+        lines: [{ type: "text", label: "Now", value: "B" }],
+      })
+
+      const betaRow = await screen.findByRole("button", { name: /^Beta,/ })
+      await userEvent.click(betaRow)
+      await screen.findByRole("heading", { name: "Beta" })
+
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Usage" })
+      await act(async () => {
+        for (const callback of pendingFrames.splice(0)) callback(16)
+      })
+
+      const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="b"]')
+      expect(restoredRow).not.toBeNull()
+      expect(restoredRow).toHaveFocus()
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
+    } finally {
+      rafSpy.mockRestore()
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it("scrolls the restored provider row into view when keyboard view cycling returns to Usage", async () => {
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    try {
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      state.probeHandlers?.onResult({
+        providerId: "a",
+        displayName: "Alpha",
+        iconUrl: "icon-a",
+        lines: [{ type: "text", label: "Now", value: "A" }],
+      })
+      state.probeHandlers?.onResult({
+        providerId: "b",
+        displayName: "Beta",
+        iconUrl: "icon-b",
+        lines: [{ type: "text", label: "Now", value: "B" }],
+      })
+      await screen.findByRole("button", { name: /^Beta,/ })
+      const body = document.querySelector<HTMLElement>(".qq-body")
+      expect(body).not.toBeNull()
+      body!.scrollTop = 300
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Beta" })
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Alpha" })
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Usage" })
+      const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="a"]')
+      expect(restoredRow).not.toBeNull()
+      await waitFor(() => expect(restoredRow).toHaveFocus())
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
   it("falls back to focusing the view title when the originating provider row is gone", async () => {
     state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
     render(<App />)

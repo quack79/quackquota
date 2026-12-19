@@ -94,7 +94,13 @@ function topLineText(
   return null
 }
 
-export function ProviderDetailContent({
+export function ProviderDetailContent(props: ProviderDetailContentProps) {
+  // Route state (API key disclosure, pending focus) belongs to one provider;
+  // remount when the active provider changes so nothing carries across.
+  return <ProviderDetailContentForProvider key={props.plugin.meta.id} {...props} />
+}
+
+function ProviderDetailContentForProvider({
   plugin,
   now,
   onRetry,

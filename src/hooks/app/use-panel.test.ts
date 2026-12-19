@@ -207,7 +207,7 @@ describe("usePanel", () => {
     })
   })
 
-  it("returns to home on Escape from a provider view and hides the panel on Escape from home", async () => {
+  it("returns to home on Escape from a provider view without stealing route focus and hides the panel on Escape from home", async () => {
     const requestAnimationFrameSpy = vi
       .spyOn(window, "requestAnimationFrame")
       .mockImplementation((callback: FrameRequestCallback) => {
@@ -219,6 +219,10 @@ describe("usePanel", () => {
     const container = document.createElement("div")
     container.tabIndex = -1
     document.body.appendChild(container)
+    const focusedControl = document.createElement("button")
+    focusedControl.textContent = "Stay focused"
+    document.body.appendChild(focusedControl)
+    focusedControl.focus()
     act(() => {
       first.result.current.containerRef.current = container
     })
@@ -230,11 +234,13 @@ describe("usePanel", () => {
 
     expect(escapeEvent.defaultPrevented).toBe(true)
     expect(setActiveView).toHaveBeenCalledWith("home")
-    expect(container).toHaveFocus()
+    expect(container).not.toHaveFocus()
+    expect(focusedControl).toHaveFocus()
     expect(invokeMock).not.toHaveBeenCalledWith("hide_panel")
     first.unmount()
 
     document.body.removeChild(container)
+    document.body.removeChild(focusedControl)
     requestAnimationFrameSpy.mockRestore()
     setActiveView.mockClear()
 

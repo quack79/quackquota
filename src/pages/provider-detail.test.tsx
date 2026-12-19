@@ -373,6 +373,35 @@ describe("ProviderDetailPage", () => {
     await waitFor(() => expect(input).toHaveFocus())
   })
 
+  it("scopes API-key editor state and focus requests to the active provider", async () => {
+    const user = userEvent.setup()
+    const openrouter = createPlugin({ id: "openrouter", name: "OpenRouter", error: "API key missing" })
+    const cheaperinference = createPlugin({
+      id: "cheaperinference",
+      name: "CheaperInference",
+      error: "API key missing",
+    })
+    const { rerender } = render(<ProviderDetailPage {...createProps({ plugin: openrouter })} />)
+
+    await user.click(screen.getByRole("button", { name: "Add API key" }))
+    const openRouterDetails = screen
+      .getByText("API key", { selector: "summary" })
+      .closest("details")!
+    expect(openRouterDetails.open).toBe(true)
+    const openRouterInput = screen.getByLabelText("API key")
+    await waitFor(() => expect(openRouterInput).toHaveFocus())
+
+    rerender(<ProviderDetailPage {...createProps({ plugin: cheaperinference })} />)
+    expect(screen.getByRole("heading", { name: "Connect CheaperInference" })).toBeInTheDocument()
+    const cheaperDetails = screen
+      .getByText("API key", { selector: "summary" })
+      .closest("details")!
+    const cheaperInput = screen.getByLabelText("API key")
+    await waitFor(() => expect(cheaperInput).toBeEnabled())
+    expect(cheaperDetails.open).toBe(false)
+    expect(cheaperInput).not.toHaveFocus()
+  })
+
   it("does not steal focus when the API key disclosure is opened manually", async () => {
     const user = userEvent.setup()
     const plugin = createPlugin({ id: "openrouter", name: "OpenRouter" })

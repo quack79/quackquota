@@ -79,7 +79,6 @@ export function usePanel({
       if (activeView !== "home") {
         e.preventDefault()
         setActiveView("home")
-        focusContainer()
         return
       }
       if (isTauri()) {
@@ -89,7 +88,7 @@ export function usePanel({
 
     document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [activeView, focusContainer, setActiveView])
+  }, [activeView, setActiveView])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -99,7 +98,6 @@ export function usePanel({
     async function setup() {
       const u1 = await listen<string>("tray:navigate", (event) => {
         setActiveView(event.payload as ActiveView)
-        focusContainer()
       })
       if (cancelled) {
         u1()
@@ -109,7 +107,6 @@ export function usePanel({
 
       const u2 = await listen("tray:show-about", () => {
         setActiveView("about")
-        focusContainer()
       })
       if (cancelled) {
         u2()
@@ -124,7 +121,7 @@ export function usePanel({
       cancelled = true
       for (const fn of unlisteners) fn()
     }
-  }, [focusContainer, setActiveView])
+  }, [setActiveView])
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
