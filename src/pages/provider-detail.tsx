@@ -1,6 +1,10 @@
 import { ProviderDetailContent } from "@/components/quota/provider-detail-content"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import { useNowTicker } from "@/hooks/use-now-ticker"
+import {
+  getRefreshCooldownRemainingMs,
+  getRefreshEligibility,
+} from "@/lib/refresh-eligibility"
 import type {
   DisplayMode,
   ResetTimerDisplayMode,
@@ -15,7 +19,6 @@ export interface ProviderDetailPageProps {
   timeFormatMode?: TimeFormatMode
   onResetTimerDisplayModeToggle?: () => void
   onBack?: () => void
-  onOpenSettings?: () => void
 }
 
 export function ProviderDetailPage({
@@ -26,11 +29,20 @@ export function ProviderDetailPage({
   timeFormatMode = "auto",
   onResetTimerDisplayModeToggle,
   onBack,
-  onOpenSettings,
 }: ProviderDetailPageProps) {
   const now = useNowTicker({
     intervalMs: 30_000,
     resetKey: plugin?.data,
+  })
+  const renderNow = Date.now()
+  const cooldownNow = useNowTicker({
+    enabled: getRefreshCooldownRemainingMs(plugin?.lastManualRefreshAt, renderNow) > 0,
+    intervalMs: 1_000,
+    resetKey: plugin?.lastManualRefreshAt,
+  })
+  const refreshEligibility = getRefreshEligibility({
+    lastManualRefreshAt: plugin?.lastManualRefreshAt,
+    now: Math.max(cooldownNow, renderNow),
   })
 
   if (!plugin) {
@@ -47,11 +59,11 @@ export function ProviderDetailPage({
       now={now}
       onRetry={onRetry}
       onBack={onBack}
-      onOpenSettings={onOpenSettings}
       displayMode={displayMode}
       resetTimerDisplayMode={resetTimerDisplayMode}
       timeFormatMode={timeFormatMode}
       onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
+      refreshCooldownRemainingMs={refreshEligibility.remainingMs}
     />
   )
 }

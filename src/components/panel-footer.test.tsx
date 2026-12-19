@@ -90,6 +90,46 @@ describe("PanelFooter", () => {
     expect(props.onRefreshAll).toHaveBeenCalledTimes(1)
   })
 
+  it("disables Refresh with a visible countdown when all providers are cooling down", async () => {
+    const props = renderFooter({
+      refreshing: false,
+      refreshEligible: false,
+      refreshCooldownRemainingMs: 252_000,
+    })
+    const refresh = screen.getByRole("button", { name: "Refresh usage · Available in 4m 12s" })
+    expect(refresh).toBeDisabled()
+    expect(refresh).toHaveAttribute("title", "Available in 4m 12s")
+    expect(screen.getByText("Refresh in 4m 12s")).toBeInTheDocument()
+    await userEvent.click(refresh)
+    expect(props.onRefreshAll).not.toHaveBeenCalled()
+  })
+
+  it("keeps Refresh enabled when another provider is eligible while one is loading or cooling", async () => {
+    const props = renderFooter({
+      refreshing: true,
+      refreshEligible: true,
+      refreshCooldownRemainingMs: 60_000,
+    })
+    const refresh = screen.getByRole("button", { name: "Refresh usage" })
+    expect(refresh).toBeEnabled()
+    expect(screen.getByText("Refreshing usage…")).toBeInTheDocument()
+    await userEvent.click(refresh)
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("disables Refresh with loading state when only loading providers block refresh", async () => {
+    const props = renderFooter({
+      refreshing: true,
+      refreshEligible: false,
+      refreshCooldownRemainingMs: 0,
+    })
+    const refresh = screen.getByRole("button", { name: "Refresh usage" })
+    expect(refresh).toBeDisabled()
+    expect(screen.queryByText(/^Refresh in/)).not.toBeInTheDocument()
+    await userEvent.click(refresh)
+    expect(props.onRefreshAll).not.toHaveBeenCalled()
+  })
+
   it("calls onShowAbout when About is clicked", async () => {
     const props = renderFooter()
     await userEvent.click(screen.getByRole("button", { name: "About QuackQuota" }))

@@ -48,7 +48,6 @@ vi.mock("@/pages/provider-detail", () => ({
   ProviderDetailPage: (props: {
     onRetry?: (credentialsChanged?: boolean) => void
     onBack?: () => void
-    onOpenSettings?: () => void
   }) => {
     providerDetailPageMock(props)
     return (
@@ -60,7 +59,6 @@ vi.mock("@/pages/provider-detail", () => ({
           </>
         ) : null}
         <button onClick={props.onBack}>back-to-usage</button>
-        <button onClick={props.onOpenSettings}>detail-settings</button>
       </div>
     )
   },
@@ -241,7 +239,7 @@ describe("AppContent", () => {
     expect(diagnosticsPageMock).toHaveBeenCalled()
   })
 
-  it("passes retry, back, and settings callbacks for provider detail view", () => {
+  it("passes retry and back callbacks for provider detail view without settings routing", () => {
     const props = createProps()
     useAppUiStore.getState().setActiveView("codex")
     render(<AppContent {...props} />)
@@ -249,22 +247,19 @@ describe("AppContent", () => {
     fireEvent.click(screen.getByRole("button", { name: "retry-provider" }))
     fireEvent.click(screen.getByRole("button", { name: "retry-provider-credentials" }))
 
-    expect(providerDetailPageMock).toHaveBeenCalledWith(
+    const detailProps = providerDetailPageMock.mock.calls[0]![0]
+    expect(detailProps).toEqual(
       expect.objectContaining({
         plugin: displayPlugins[0],
         onRetry: expect.any(Function),
         onBack: expect.any(Function),
-        onOpenSettings: expect.any(Function),
       })
     )
+    expect(detailProps).not.toHaveProperty("onOpenSettings")
     expect(props.onRetryPlugin).toHaveBeenNthCalledWith(1, "codex")
     expect(props.onRetryPlugin).toHaveBeenNthCalledWith(2, "codex", true)
 
     fireEvent.click(screen.getByRole("button", { name: "back-to-usage" }))
     expect(useAppUiStore.getState().activeView).toBe("home")
-
-    act(() => useAppUiStore.getState().setActiveView("codex"))
-    fireEvent.click(screen.getByRole("button", { name: "detail-settings" }))
-    expect(props.onOpenSettings).toHaveBeenCalledTimes(1)
   })
 })

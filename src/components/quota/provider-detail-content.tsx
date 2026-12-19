@@ -1,16 +1,17 @@
+import { useState } from "react"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { ExternalLink } from "lucide-react"
+import { BalanceConversionDetails, useBalanceConversion } from "@/components/balance-amount"
 import { ProviderApiKey } from "@/components/provider-api-key"
 import { ProviderErrorNote } from "@/components/provider-error-note"
 import { QqButton } from "@/components/qq/qq-button"
 import { LocalTokenChart } from "@/components/quota/local-token-chart"
 import { WindowDetailSection } from "@/components/quota/window-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
-import { useGbpRate, type GbpQuote } from "@/lib/gbp-rate"
+import { formatBalance, type GbpQuote } from "@/lib/gbp-rate"
 import type { MetricLine } from "@/lib/plugin-types"
 import {
   formatAllowanceValue,
-  formatBalanceAmount,
   formatClockTime,
   formatResetLabel,
   getBarChartLines,
@@ -22,12 +23,10 @@ import {
   type ProgressLine,
 } from "@/lib/quota-view"
 import type {
-  BalanceCurrency,
   DisplayMode,
   ResetTimerDisplayMode,
   TimeFormatMode,
 } from "@/lib/settings"
-import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const API_KEY_PROVIDER_IDS: Record<string, true> = {
   openrouter: true,
@@ -39,11 +38,11 @@ export type ProviderDetailContentProps = {
   now: number
   onRetry?: (credentialsChanged?: boolean) => void
   onBack?: () => void
-  onOpenSettings?: () => void
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode: TimeFormatMode
   onResetTimerDisplayModeToggle?: () => void
+  refreshCooldownRemainingMs?: number
 }
 
 function detailValueText({
@@ -52,7 +51,6 @@ function detailValueText({
   resetTimerDisplayMode,
   timeFormatMode,
   now,
-  currency,
   gbpQuote,
 }: {
   line: MetricLine
@@ -60,13 +58,12 @@ function detailValueText({
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode: TimeFormatMode
   now: number
-  currency: BalanceCurrency
   gbpQuote: GbpQuote | null
 }): string {
   switch (line.type) {
     case "text":
       return typeof line.amountUsd === "number"
-        ? formatBalanceAmount(line.amountUsd, currency, gbpQuote)
+        ? formatBalance(line.amountUsd, gbpQuote)
         : line.value
     case "badge":
       return line.text
@@ -86,12 +83,11 @@ function detailValueText({
 
 function topLineText(
   line: MetricLine,
-  currency: BalanceCurrency,
   gbpQuote: GbpQuote | null
 ): string | null {
   if (line.type === "text") {
     return typeof line.amountUsd === "number"
-      ? formatBalanceAmount(line.amountUsd, currency, gbpQuote)
+      ? formatBalance(line.amountUsd, gbpQuote)
       : line.value
   }
   if (line.type === "badge") return line.text
@@ -103,15 +99,20 @@ export function ProviderDetailContent({
   now,
   onRetry,
   onBack,
-  onOpenSettings,
   displayMode,
   resetTimerDisplayMode,
   timeFormatMode,
   onResetTimerDisplayModeToggle,
+  refreshCooldownRemainingMs = 0,
 }: ProviderDetailContentProps) {
-  const currency = useAppPreferencesStore((state) => state.balanceCurrency)
-  const { quote } = useGbpRate(currency === "GBP")
-  const gbpQuote = currency === "GBP" ? quote : null
+  const {
+    currency,
+    quote: gbpQuote,
+    loading: gbpLoading,
+    failed: gbpFailed,
+  } = useBalanceConversion()
+  const [apiKeyOpen, setApiKeyOpen] = useState(false)
+  const [apiKeyFocusRequest, setApiKeyFocusRequest] = useState(0)
 
   const primary = getPrimaryProgressLine(plugin)
   const weekly = getWeeklyProgressLine(plugin)
@@ -134,7 +135,7 @@ export function ProviderDetailContent({
 
   const topLine = progressLines.length === 0 ? getOverviewTextLine(plugin) : null
   const topText =
-    topLine != null ? topLineText(topLine, currency, gbpQuote) : null
+    topLine != null ? topLineText(topLine, gbpQuote) : null
   const topLineAmountUsd =
     topLine?.type === "text" && typeof topLine.amountUsd === "number"
       ? topLine.amountUsd
@@ -159,8 +160,12 @@ export function ProviderDetailContent({
     )
 
   const isApiKeyProvider = API_KEY_PROVIDER_IDS[plugin.meta.id] === true
-  const showGbpFallbackNote = currency === "GBP" && !quote && topLineAmountUsd !== null
   const hasAnyData = plugin.data != null
+
+  const openApiKey = () => {
+    setApiKeyOpen(true)
+    setApiKeyFocusRequest((request) => request + 1)
+  }
 
   return (
     <div className="grid gap-3 px-4 py-3">
@@ -170,7 +175,8 @@ export function ProviderDetailContent({
           now={now}
           timeFormatMode={timeFormatMode}
           onRetry={onRetry}
-          onOpenSettings={onOpenSettings}
+          onOpenApiKey={openApiKey}
+          refreshCooldownRemainingMs={refreshCooldownRemainingMs}
         />
         {windowDetails.map((detail) => (
           <WindowDetailSection
@@ -197,10 +203,16 @@ export function ProviderDetailContent({
                 Checked {formatClockTime(plugin.lastUpdatedAt, timeFormatMode)}
               </p>
             ) : null}
-            {showGbpFallbackNote ? (
-              <p className="mt-1 text-[11px] text-qq-muted">
-                GBP conversion unavailable; showing USD.
-              </p>
+            {topLineAmountUsd !== null ? (
+              <BalanceConversionDetails
+                amountUsd={topLineAmountUsd}
+                currency={currency}
+                quote={gbpQuote}
+                loading={gbpLoading}
+                failed={gbpFailed}
+                textClassName="mt-1 text-[11px] text-qq-muted"
+                buttonClassName="mt-1 inline-block text-[11px] underline text-qq-muted"
+              />
             ) : null}
           </section>
         ) : null}
@@ -231,13 +243,25 @@ export function ProviderDetailContent({
               <div key={`${line.label}-${index}`} className="contents">
                 <dt className="text-qq-muted">{line.label}</dt>
                 <dd className="text-right">
-                  {detailValueText({
+                  {line.type === "text" && typeof line.amountUsd === "number" ? (
+                    <div className="space-y-0.5">
+                      <span>{formatBalance(line.amountUsd, gbpQuote)}</span>
+                      <BalanceConversionDetails
+                        amountUsd={line.amountUsd}
+                        currency={currency}
+                        quote={gbpQuote}
+                        loading={gbpLoading}
+                        failed={gbpFailed}
+                        textClassName="text-[11px] text-qq-muted"
+                        buttonClassName="text-[11px] underline text-qq-muted"
+                      />
+                    </div>
+                  ) : detailValueText({
                     line,
                     displayMode,
                     resetTimerDisplayMode,
                     timeFormatMode,
                     now,
-                    currency,
                     gbpQuote,
                   })}
                 </dd>
@@ -248,7 +272,11 @@ export function ProviderDetailContent({
       ) : null}
 
       {isApiKeyProvider ? (
-        <details className="border-t border-qq-line">
+        <details
+          className="border-t border-qq-line"
+          open={apiKeyOpen}
+          onToggle={(event) => setApiKeyOpen(event.currentTarget.open)}
+        >
           <summary className="cursor-pointer py-[9px] font-[640]">API key</summary>
           <p className="text-[12px] text-qq-muted">
             API keys are saved in Windows Credential Manager.
@@ -257,6 +285,7 @@ export function ProviderDetailContent({
             key={plugin.meta.id}
             providerId={plugin.meta.id}
             disabled={plugin.loading}
+            focusRequest={apiKeyFocusRequest}
             onChanged={() => onRetry?.(true)}
           />
         </details>

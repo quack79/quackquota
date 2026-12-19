@@ -30,7 +30,7 @@ export function PanelHeader({
   showWindowControls = false,
 }: PanelHeaderProps) {
   return (
-    <header className="flex-none bg-qq-header px-[13px] pb-[14px] pt-2 text-qq-header-ink">
+    <header className="qq-header flex-none bg-qq-header px-[13px] pb-[14px] pt-2 text-qq-header-ink">
       <div className="flex min-h-[34px] items-center gap-2">
         <div className="flex items-center gap-2 font-[650] tracking-[0.005em]">
           <BrandMark size={26} />

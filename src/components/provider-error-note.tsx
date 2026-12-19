@@ -2,6 +2,7 @@ import { useState } from "react"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { TimeFormatMode } from "@/lib/settings"
 import { formatClockTime, isSignInError } from "@/lib/quota-view"
+import { formatRefreshCooldown, getRefreshEligibility } from "@/lib/refresh-eligibility"
 import { QqButton } from "@/components/qq/qq-button"
 
 export interface ProviderErrorNoteProps {
@@ -9,7 +10,8 @@ export interface ProviderErrorNoteProps {
   timeFormatMode?: TimeFormatMode
   now?: number
   onRetry?: (credentialsChanged?: boolean) => void
-  onOpenSettings?: () => void
+  onOpenApiKey?: () => void
+  refreshCooldownRemainingMs?: number
 }
 
 const API_KEY_PROVIDERS: Record<string, true> = {
@@ -25,8 +27,10 @@ function noteBoxClass(toneClass: string): string {
 export function ProviderErrorNote({
   plugin,
   timeFormatMode = "auto",
+  now,
   onRetry,
-  onOpenSettings,
+  onOpenApiKey,
+  refreshCooldownRemainingMs,
 }: ProviderErrorNoteProps) {
   const [feedback, setFeedback] = useState<string | null>(null)
 
@@ -36,17 +40,34 @@ export function ProviderErrorNote({
   const name = plugin.meta.name
   const isAuth = isSignInError(error)
   const isApiKey = API_KEY_PROVIDERS[plugin.meta.id] === true
+  const fallbackEligibility = refreshCooldownRemainingMs === undefined
+    ? getRefreshEligibility({
+        lastManualRefreshAt: plugin.lastManualRefreshAt,
+        now: now ?? Date.now(),
+      })
+    : null
+  const cooldownRemainingMs = refreshCooldownRemainingMs ??
+    (fallbackEligibility && !fallbackEligibility.eligible ? fallbackEligibility.remainingMs : 0)
+  const cooldownActive = cooldownRemainingMs > 0
+  const cooldownLabel = cooldownActive ? formatRefreshCooldown(cooldownRemainingMs) : null
+  const retryDisabled = plugin.loading || cooldownActive
+
+  function handleRetry() {
+    if (retryDisabled) return
+    onRetry?.()
+  }
 
   if (isAuth) {
     const guidance = isApiKey
-      ? `QuackQuota couldn't read a saved ${name} API key. Add a key below, or open Settings → Providers to connect.`
+      ? `QuackQuota couldn't read a saved ${name} API key. Add a key with account read access in the key editor below.`
       : `QuackQuota couldn't find a current ${name} login. Sign in to ${name} on this PC, then check the connection again.`
 
     function showSteps() {
       if (isApiKey) {
         setFeedback(
-          `Open ${name} in Settings, paste an API key saved with account read access, then check the connection again.`
+          "Paste an API key with account read access into the key editor below, then check the connection again."
         )
+        onOpenApiKey?.()
         return
       }
       const hasProviderLink = plugin.meta.links?.some((link) =>
@@ -60,6 +81,7 @@ export function ProviderErrorNote({
     }
 
     function handleCheckConnection() {
+      if (retryDisabled) return
       setFeedback(null)
       onRetry?.()
     }
@@ -73,22 +95,27 @@ export function ProviderErrorNote({
         <h3 className="text-[15px] font-[670]">Connect {name}</h3>
         <p className="text-[12px] text-qq-muted">{guidance}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <QqButton variant="primary" onClick={showSteps}>
-            View sign-in steps
-          </QqButton>
+          {isApiKey ? (
+            <QqButton variant="primary" onClick={showSteps}>
+              Add API key
+            </QqButton>
+          ) : (
+            <QqButton variant="primary" onClick={showSteps}>
+              View sign-in steps
+            </QqButton>
+          )}
           {onRetry ? (
             <QqButton
               variant="secondary"
-              disabled={plugin.loading}
+              disabled={retryDisabled}
+              title={cooldownLabel ?? undefined}
               onClick={handleCheckConnection}
             >
               Check connection
             </QqButton>
           ) : null}
-          {onOpenSettings && isApiKey ? (
-            <QqButton variant="dim" onClick={onOpenSettings}>
-              Open Settings
-            </QqButton>
+          {cooldownLabel ? (
+            <span className="text-[11px] text-qq-muted">{cooldownLabel}</span>
           ) : null}
         </div>
         <p role="status" className="text-[12px] text-qq-ink">
@@ -110,10 +137,18 @@ export function ProviderErrorNote({
           {error} Remaining allowance and reset may have changed.
         </span>
         {onRetry ? (
-          <div className="mt-2">
-            <QqButton variant="dim" onClick={() => onRetry()}>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <QqButton
+              variant="dim"
+              disabled={retryDisabled}
+              title={cooldownLabel ?? undefined}
+              onClick={handleRetry}
+            >
               Retry
             </QqButton>
+            {cooldownLabel ? (
+              <span className="text-[11px] text-qq-muted">{cooldownLabel}</span>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -125,10 +160,18 @@ export function ProviderErrorNote({
       <strong className="text-[var(--qq-tone)]">Couldn't update {name}</strong>
       <span className="mt-1 block">{error}</span>
       {onRetry ? (
-        <div className="mt-2">
-          <QqButton variant="secondary" onClick={() => onRetry()}>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <QqButton
+            variant="secondary"
+            disabled={retryDisabled}
+            title={cooldownLabel ?? undefined}
+            onClick={handleRetry}
+          >
             Retry
           </QqButton>
+          {cooldownLabel ? (
+            <span className="text-[11px] text-qq-muted">{cooldownLabel}</span>
+          ) : null}
         </div>
       ) : null}
     </div>

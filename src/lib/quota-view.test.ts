@@ -10,6 +10,7 @@ import {
   getBarChartLines,
   getDetailLines,
   getOverviewMetric,
+  getOverviewTextLine,
   getPrimaryProgressLine,
   getWindowDetail,
   getWeeklyProgressLine,
@@ -240,7 +241,7 @@ describe("quota-view helpers", () => {
       plugin({ meta: { ...plugin().meta, id: "openrouter", name: "OpenRouter" }, error: "Missing API key" }),
       { displayMode: "left", now: NOW }
     )
-    expect(apiKeyAuth.windowLabel).toBe("Add an API key in Settings")
+    expect(apiKeyAuth.windowLabel).toBe("Open OpenRouter to add an API key")
 
     const stale = getOverviewMetric(plugin({ error: "Service unavailable" }), {
       displayMode: "left",
@@ -312,6 +313,309 @@ describe("quota-view helpers", () => {
     expect(formatBalanceAmount(18.42, "USD", { rate: 0.8, date: "2026-12-19", fetchedAt: 0 })).toBe("$18.42")
     expect(formatBalanceAmount(10, "GBP", { rate: 0.8, date: "2026-12-19", fetchedAt: 0 })).toBe("≈ £8.00")
     expect(formatBalanceAmount(10, "GBP", null)).toBe("$10.00")
+  })
+
+
+  it("prefers manifest overview text and allowances over detail spending", () => {
+    const meta = {
+      ...plugin().meta,
+      id: "openrouter",
+      name: "OpenRouter",
+      primaryCandidates: [],
+      lines: [
+        { type: "text" as const, label: "Account balance", scope: "overview" as const },
+        { type: "text" as const, label: "Key remaining", scope: "overview" as const },
+        { type: "text" as const, label: "Key limit", scope: "detail" as const },
+        { type: "text" as const, label: "Key usage", scope: "detail" as const },
+      ],
+    }
+    const make = (lines: MetricLine[]) =>
+      plugin({
+        meta,
+        data: {
+          providerId: "openrouter",
+          displayName: "OpenRouter",
+          iconUrl: "",
+          lines,
+        },
+      })
+
+    const unlimited = make([
+      { type: "text", label: "Account balance", value: "Management key required" },
+      { type: "text", label: "Key limit", value: "No key spending limit" },
+      { type: "text", label: "Key usage", value: "$42.37", amountUsd: 42.37 },
+    ])
+    expect(getOverviewMetric(unlimited, { displayMode: "left", now: NOW })).toMatchObject({
+      kind: "text",
+      state: "normal",
+      statusLabel: "Available",
+      valueText: "Management key required",
+      windowLabel: "Account balance",
+    })
+    expect(getOverviewMetric(unlimited, { displayMode: "left", now: NOW }).amountUsd).toBeUndefined()
+    expect(getDetailLines(unlimited, ["Account balance"]).map((line) => line.label)).toEqual([
+      "Key limit",
+      "Key usage",
+    ])
+
+    const limited = make([
+      { type: "text", label: "Account balance", value: "Management key required" },
+      { type: "text", label: "Key remaining", value: "$5.00", amountUsd: 5 },
+      { type: "text", label: "Key usage", value: "$42.37", amountUsd: 42.37 },
+    ])
+    expect(getOverviewMetric(limited, { displayMode: "left", now: NOW })).toMatchObject({
+      kind: "balance",
+      state: "normal",
+      valueText: "$5.00",
+      windowLabel: "Key remaining",
+      amountUsd: 5,
+    })
+
+    const management = make([
+      { type: "text", label: "Account balance", value: "$18.42", amountUsd: 18.42 },
+      { type: "text", label: "Key remaining", value: "$5.00", amountUsd: 5 },
+      { type: "text", label: "Key usage", value: "$42.37", amountUsd: 42.37 },
+    ])
+    expect(getOverviewMetric(management, { displayMode: "left", now: NOW })).toMatchObject({
+      kind: "balance",
+      state: "normal",
+      valueText: "$18.42",
+      windowLabel: "Account balance",
+      amountUsd: 18.42,
+    })
+
+    expect(
+      getOverviewMetric(
+        plugin({
+          meta: { ...plugin().meta, id: "cheaperinference", name: "CheaperInference" },
+          error: "API key required",
+        }),
+        { displayMode: "left", now: NOW }
+      ).windowLabel
+    ).toBe("Open CheaperInference to add an API key")
+  })
+
+  it("preserves overage used values while clamping remaining, track, state and pace", () => {
+    expect(formatAllowanceValue(575, 500, { kind: "count", suffix: "credits" }, "used")).toBe(
+      "575 credits used"
+    )
+    expect(formatAllowanceValue(575, 500, { kind: "count", suffix: "credits" }, "left")).toBe(
+      "0 credits left"
+    )
+    expect(formatAllowanceValue(120, 100, { kind: "percent" }, "used")).toBe("120% used")
+    expect(formatAllowanceValue(120, 100, { kind: "percent" }, "left")).toBe("0% left")
+
+    const kiroLine: Extract<MetricLine, { type: "progress" }> = {
+      type: "progress",
+      label: "Credits",
+      used: 575,
+      limit: 500,
+      format: { kind: "count", suffix: "credits" },
+      resetsAt: iso(3 * HOUR),
+      periodDurationMs: 6 * HOUR,
+    }
+    const kiro = plugin({
+      meta: {
+        ...plugin().meta,
+        id: "kiro",
+        name: "Kiro",
+        primaryCandidates: ["Credits"],
+        lines: [{ type: "progress", label: "Credits", scope: "overview" }],
+      },
+      data: {
+        providerId: "kiro",
+        displayName: "Kiro",
+        iconUrl: "",
+        lines: [kiroLine],
+      },
+    })
+    expect(getOverviewMetric(kiro, { displayMode: "used", now: NOW })).toMatchObject({
+      state: "out",
+      statusLabel: "Limit reached",
+      valueText: "575 credits used",
+      trackFraction: 1,
+    })
+    expect(getOverviewMetric(kiro, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "out",
+      valueText: "0 credits left",
+      trackFraction: 0,
+    })
+    const usedDetail = getWindowDetail(kiroLine, { displayMode: "used", now: NOW })
+    expect(usedDetail).toMatchObject({
+      state: "out",
+      remainingPercent: 0,
+      valueText: "575 credits used",
+    })
+    expect(usedDetail.usedPercent).toBeCloseTo(115)
+    expect(usedDetail.pace).toMatchObject({
+      ahead: true,
+      label: "Above pace",
+    })
+    expect(usedDetail.pace?.usedPercent).toBeCloseTo(115)
+    expect(usedDetail.pace?.elapsedPercent).toBeCloseTo(50)
+    expect(getWindowDetail(kiroLine, { displayMode: "left", now: NOW }).valueText).toBe(
+      "0 credits left"
+    )
+
+    const percentLine: Extract<MetricLine, { type: "progress" }> = {
+      type: "progress",
+      label: "Session",
+      used: 120,
+      limit: 100,
+      format: { kind: "percent" },
+      resetsAt: iso(3 * HOUR),
+      periodDurationMs: 6 * HOUR,
+    }
+    const percent = plugin({
+      data: { ...plugin().data!, lines: [percentLine] },
+    })
+    expect(getOverviewMetric(percent, { displayMode: "used", now: NOW })).toMatchObject({
+      state: "out",
+      valueText: "120% used",
+      trackFraction: 1,
+    })
+    expect(getOverviewMetric(percent, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "out",
+      valueText: "0% left",
+      trackFraction: 0,
+    })
+    const percentDetail = getWindowDetail(percentLine, { displayMode: "used", now: NOW })
+    expect(percentDetail).toMatchObject({
+      state: "out",
+      usedPercent: 120,
+      remainingPercent: 0,
+      valueText: "120% used",
+    })
+    expect(percentDetail.pace).toMatchObject({
+      ahead: true,
+      label: "Above pace",
+      usedPercent: 120,
+    })
+  })
+
+  it("renders badge text explicitly and no-data badges as unavailable", () => {
+    const zai = plugin({
+      meta: {
+        ...plugin().meta,
+        id: "zai",
+        name: "Z.ai",
+        primaryCandidates: ["Session"],
+        lines: [
+          { type: "progress", label: "Session", scope: "overview" },
+          { type: "progress", label: "Weekly", scope: "overview" },
+        ],
+      },
+      data: {
+        providerId: "zai",
+        displayName: "Z.ai",
+        iconUrl: "",
+        lines: [{ type: "badge", label: "Session", text: "No usage data" }],
+      },
+    })
+    expect(getOverviewMetric(zai, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "unavailable",
+      tone: "warn",
+      statusLabel: "No reading",
+      valueText: "No usage data",
+      windowLabel: "Session",
+      trackFraction: null,
+      kind: "status",
+    })
+
+    const providers: Array<[string, string, string]> = [
+      ["claude", "Claude", "Session"],
+      ["factory", "Factory", "Standard"],
+      ["kimi", "Kimi", "Session"],
+      ["opencode-go", "OpenCode Go", "Session"],
+      ["copilot", "Copilot", "Premium"],
+    ]
+    for (const [id, name, overviewLabel] of providers) {
+      const noData = plugin({
+        meta: {
+          ...plugin().meta,
+          id,
+          name,
+          primaryCandidates: [overviewLabel],
+          lines: [{ type: "progress", label: overviewLabel, scope: "overview" }],
+        },
+        data: {
+          providerId: id,
+          displayName: name,
+          iconUrl: "",
+          lines: [{ type: "badge", label: "Status", text: "No usage data" }],
+        },
+      })
+      const metric = getOverviewMetric(noData, { displayMode: "left", now: NOW })
+      expect(metric).toMatchObject({
+        state: "unavailable",
+        statusLabel: "No reading",
+        valueText: "No usage data",
+        windowLabel: "Status",
+        kind: "status",
+      })
+      expect(metric.statusLabel).not.toBe("Available")
+      expect(metric.valueText).not.toBe("Status")
+    }
+
+    const tier = plugin({
+      meta: {
+        ...plugin().meta,
+        id: "mock",
+        name: "Mock",
+        primaryCandidates: [],
+        lines: [{ type: "badge", label: "Tier", scope: "overview" }],
+      },
+      data: {
+        providerId: "mock",
+        displayName: "Mock",
+        iconUrl: "",
+        lines: [{ type: "badge", label: "Tier", text: "Enterprise" }],
+      },
+    })
+    expect(getOverviewMetric(tier, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "normal",
+      statusLabel: "Available",
+      valueText: "Enterprise",
+      windowLabel: "Tier",
+      kind: "text",
+    })
+  })
+
+  it("does not promote unmatched detail progress when overview lines are declared", () => {
+    const p = plugin({
+      meta: {
+        ...plugin().meta,
+        id: "claude",
+        name: "Claude",
+        primaryCandidates: ["Session"],
+        lines: [
+          { type: "progress", label: "Session", scope: "overview" },
+          { type: "progress", label: "Sonnet", scope: "detail" },
+        ],
+      },
+      data: {
+        providerId: "claude",
+        displayName: "Claude",
+        iconUrl: "",
+        lines: [
+          {
+            type: "progress",
+            label: "Sonnet",
+            used: 25,
+            limit: 100,
+            format: { kind: "percent" },
+          },
+        ],
+      },
+    })
+    expect(getPrimaryProgressLine(p)).toBeNull()
+    expect(getOverviewTextLine(p)).toBeNull()
+    expect(getOverviewMetric(p, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "unavailable",
+      statusLabel: "No reading",
+      valueText: "No reading",
+      windowLabel: "No metrics reported",
+    })
   })
 
   it("computes detail window values, pace and clock help", () => {

@@ -95,10 +95,10 @@ describe("ProviderErrorNote", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent("provider links")
   })
 
-  it("renders the API-key auth variant with Settings guidance", async () => {
+  it("renders the API-key auth variant with an in-page key editor recovery action", async () => {
     const user = userEvent.setup()
     const onRetry = vi.fn()
-    const onOpenSettings = vi.fn()
+    const onOpenApiKey = vi.fn()
     const plugin = makePlugin({
       error: "API key missing",
       meta: {
@@ -109,25 +109,29 @@ describe("ProviderErrorNote", () => {
         primaryCandidates: [],
       },
     })
-    render(
-      <ProviderErrorNote plugin={plugin} onRetry={onRetry} onOpenSettings={onOpenSettings} />
+    const { container } = render(
+      <ProviderErrorNote plugin={plugin} onRetry={onRetry} onOpenApiKey={onOpenApiKey} />
     )
 
     expect(screen.getByRole("heading", { name: "Connect OpenRouter" })).toBeInTheDocument()
     expect(screen.getByText("API key missing")).toBeInTheDocument()
     expect(
       screen.getByText(
-        "QuackQuota couldn't read a saved OpenRouter API key. Add a key below, or open Settings → Providers to connect."
+        "QuackQuota couldn't read a saved OpenRouter API key. Add a key with account read access in the key editor below."
       )
     ).toBeInTheDocument()
+    expect(container).not.toHaveTextContent(/Settings/)
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "View sign-in steps" })).toBeNull()
 
-    await user.click(screen.getByRole("button", { name: "View sign-in steps" }))
+    await user.click(screen.getByRole("button", { name: "Add API key" }))
+    expect(onOpenApiKey).toHaveBeenCalledTimes(1)
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Open OpenRouter in Settings, paste an API key saved with account read access, then check the connection again."
+      "Paste an API key with account read access into the key editor below, then check the connection again."
     )
 
-    await user.click(screen.getByRole("button", { name: "Open Settings" }))
-    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole("button", { name: "Check connection" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it("renders stale cached reading with clock time and Retry", async () => {
@@ -185,5 +189,77 @@ describe("ProviderErrorNote", () => {
     render(<ProviderErrorNote plugin={plugin} onRetry={vi.fn()} />)
 
     expect(screen.getByRole("button", { name: "Check connection" })).toBeDisabled()
+  })
+
+  it("disables stale Retry during refresh cooldown and shows countdown until available", async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    const plugin = makePlugin({
+      meta: {
+        id: "codex",
+        name: "Codex",
+        iconUrl: "/codex.svg",
+        lines: [],
+        primaryCandidates: [],
+      },
+      data: cachedData,
+      error: "Provider service unavailable",
+    })
+    const { rerender } = render(
+      <ProviderErrorNote plugin={plugin} onRetry={onRetry} refreshCooldownRemainingMs={125_000} />
+    )
+    const retry = screen.getByRole("button", { name: "Retry" })
+    expect(retry).toBeDisabled()
+    expect(retry).toHaveAttribute("title", "Available in 2m 5s")
+    expect(screen.getByText("Available in 2m 5s")).toBeInTheDocument()
+    await user.click(retry)
+    expect(onRetry).not.toHaveBeenCalled()
+
+    rerender(<ProviderErrorNote plugin={plugin} onRetry={onRetry} refreshCooldownRemainingMs={0} />)
+    expect(retry).toBeEnabled()
+    expect(screen.queryByText(/Available in/)).toBeNull()
+    await user.click(retry)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("disables error Retry during refresh cooldown", async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    const plugin = makePlugin({
+      meta: {
+        id: "codex",
+        name: "Codex",
+        iconUrl: "/codex.svg",
+        lines: [],
+        primaryCandidates: [],
+      },
+      error: "Provider service unavailable",
+    })
+    render(<ProviderErrorNote plugin={plugin} onRetry={onRetry} refreshCooldownRemainingMs={1_000} />)
+
+    const retry = screen.getByRole("button", { name: "Retry" })
+    expect(retry).toBeDisabled()
+    expect(screen.getByText("Available in 1s")).toBeInTheDocument()
+    await user.click(retry)
+    expect(onRetry).not.toHaveBeenCalled()
+  })
+
+  it("disables Check connection during refresh cooldown and re-enables after expiry", async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    const plugin = makePlugin({ error: "Not logged in" })
+    const { rerender } = render(
+      <ProviderErrorNote plugin={plugin} onRetry={onRetry} refreshCooldownRemainingMs={65_000} />
+    )
+    const check = screen.getByRole("button", { name: "Check connection" })
+    expect(check).toBeDisabled()
+    expect(screen.getByText("Available in 1m 5s")).toBeInTheDocument()
+    await user.click(check)
+    expect(onRetry).not.toHaveBeenCalled()
+
+    rerender(<ProviderErrorNote plugin={plugin} onRetry={onRetry} refreshCooldownRemainingMs={0} />)
+    expect(check).toBeEnabled()
+    await user.click(check)
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 })

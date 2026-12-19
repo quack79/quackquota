@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { PhysicalPosition } from "@tauri-apps/api/dpi"
-import { RefreshCw } from "lucide-react"
+import { Hourglass, RefreshCw } from "lucide-react"
 import { useShallow } from "zustand/react/shallow"
 import { AppContent, type AppContentActionProps } from "@/components/app/app-content"
 import {
@@ -20,6 +20,12 @@ import { useAppVersion } from "@/hooks/app/use-app-version"
 import { usePanel } from "@/hooks/app/use-panel"
 import { useAppUpdate } from "@/hooks/use-app-update"
 import { useBalanceWindowPreferences } from "@/hooks/app/use-balance-window-preferences"
+import { useNowTicker } from "@/hooks/use-now-ticker"
+import {
+  formatRefreshCooldown,
+  getRefreshCooldownRemainingMs,
+  getRefreshEligibility,
+} from "@/lib/refresh-eligibility"
 import { getOverviewMetric, needsAttention, pluginSubtitle } from "@/lib/quota-view"
 import type { OverviewSort } from "@/lib/view-types"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
@@ -27,6 +33,15 @@ import { useAppUiStore } from "@/stores/app-ui-store"
 import { cn } from "@/lib/utils"
 
 const ARROW_OVERHEAD_PX = 37
+
+const NON_PROVIDER_VIEWS: Record<string, true> = {
+  home: true,
+  settings: true,
+  about: true,
+  changelog: true,
+  diagnostics: true,
+  connection: true,
+}
 
 const SORT_OPTIONS: { value: OverviewSort; label: string }[] = [
   { value: "manual", label: "Manual order" },
@@ -116,10 +131,55 @@ export function AppShell({
     void reset.catch(() => {})
   }
 
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const homeScrollTopRef = useRef(0)
+  const previousViewRef = useRef(activeView)
+  const focusProviderIdRef = useRef<string | null>(null)
+
+  if (previousViewRef.current !== activeView) {
+    const previousView = previousViewRef.current
+    if (previousView === "home") {
+      homeScrollTopRef.current = bodyRef.current?.scrollTop ?? 0
+    }
+    if (activeView === "home") {
+      focusProviderIdRef.current =
+        NON_PROVIDER_VIEWS[previousView] === true ? null : previousView
+    } else {
+      focusProviderIdRef.current = null
+    }
+    previousViewRef.current = activeView
+  }
+
   const titleRef = useRef<HTMLHeadingElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (activeView === "home") {
+      if (body) body.scrollTop = homeScrollTopRef.current
+      const providerId = focusProviderIdRef.current
+      focusProviderIdRef.current = null
+      const row = providerId
+        ? body?.querySelector<HTMLElement>(`[data-quota-provider="${providerId}"]`)
+        : null
+      if (row) {
+        row.focus({ preventScroll: true })
+      } else {
+        titleRef.current?.focus({ preventScroll: true })
+      }
+      return
+    }
+    if (body) body.scrollTop = 0
     titleRef.current?.focus({ preventScroll: true })
   }, [activeView])
+
+  const clockNow = Date.now()
+  const cooldownActive = displayPlugins.some(
+    (plugin) => getRefreshCooldownRemainingMs(plugin.lastManualRefreshAt, clockNow) > 0
+  )
+  const tickerNow = useNowTicker({
+    enabled: cooldownActive,
+    intervalMs: 1000,
+  })
+  const now = Math.max(tickerNow, clockNow)
 
   const attentionCount = displayPlugins.filter((plugin) =>
     needsAttention(getOverviewMetric(plugin, { displayMode }).state)
@@ -180,17 +240,33 @@ export function AppShell({
     backLabel = "Usage"
     if (selectedPlugin) {
       const plugin = selectedPlugin
+      const eligibility = getRefreshEligibility({
+        loading: plugin.loading,
+        lastManualRefreshAt: plugin.lastManualRefreshAt,
+        now,
+      })
+      const coolingDown = !eligibility.eligible && eligibility.reason === "cooldown"
+      const cooldownLabel = coolingDown
+        ? formatRefreshCooldown(eligibility.remainingMs)
+        : null
       actions = (
         <QqButton
           variant="headerIcon"
-          aria-label="Refresh provider"
-          title="Refresh provider"
+          aria-label={
+            cooldownLabel ? `Refresh provider · ${cooldownLabel}` : "Refresh provider"
+          }
+          title={cooldownLabel ?? "Refresh provider"}
+          disabled={!eligibility.eligible}
           onClick={() => appContentProps.onRetryPlugin(plugin.meta.id)}
         >
-          <RefreshCw
-            className={cn("h-4 w-4", plugin.loading && "animate-spin")}
-            aria-hidden="true"
-          />
+          {coolingDown ? (
+            <Hourglass className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <RefreshCw
+              className={cn("h-4 w-4", plugin.loading && "animate-spin")}
+              aria-hidden="true"
+            />
+          )}
         </QqButton>
       )
     }
@@ -206,6 +282,23 @@ export function AppShell({
 
   const refreshing = displayPlugins.some((plugin) => plugin.loading)
   const hasErrors = displayPlugins.some((plugin) => plugin.error != null)
+  const refreshEligibilityStates = displayPlugins.map((plugin) =>
+    getRefreshEligibility({
+      loading: plugin.loading,
+      lastManualRefreshAt: plugin.lastManualRefreshAt,
+      now,
+    })
+  )
+  const refreshEligible = refreshEligibilityStates.some((state) => state.eligible)
+  const soonestCooldownMs = refreshEligibilityStates.reduce(
+    (soonest, state) =>
+      !state.eligible && state.reason === "cooldown"
+        ? Math.min(soonest, state.remainingMs)
+        : soonest,
+    Number.POSITIVE_INFINITY
+  )
+  const refreshCooldownRemainingMs =
+    !refreshEligible && Number.isFinite(soonestCooldownMs) ? soonestCooldownMs : 0
   const lastCheckedAt = displayPlugins.reduce<number | null>(
     (latest, plugin) =>
       plugin.lastUpdatedAt != null && (latest == null || plugin.lastUpdatedAt > latest)
@@ -241,7 +334,7 @@ export function AppShell({
           dragHandleProps={dragHandleProps}
           showWindowControls={isWindows}
         />
-        <div className="qq-body qq-scroll min-h-0 flex-1 overflow-auto">
+        <div ref={bodyRef} className="qq-body qq-scroll min-h-0 flex-1 overflow-auto">
           <AppContent
             {...appContentProps}
             displayPlugins={displayPlugins}
@@ -263,6 +356,8 @@ export function AppShell({
           onUpdateInstall={triggerInstall}
           onUpdateCheck={checkForUpdates}
           onRefreshAll={onRefreshAll}
+          refreshEligible={refreshEligible}
+          refreshCooldownRemainingMs={refreshCooldownRemainingMs}
           onShowAbout={() => setActiveView("about")}
         />
       </div>

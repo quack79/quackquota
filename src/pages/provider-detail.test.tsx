@@ -1,12 +1,14 @@
-import { render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const { invokeMock, openUrlMock, gbpState } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   openUrlMock: vi.fn(),
   gbpState: {
     quote: null as { rate: number; date: string; fetchedAt: number } | null,
+    loading: false,
+    failed: false,
     enabled: false,
   },
 }))
@@ -21,11 +23,12 @@ vi.mock("@/lib/gbp-rate", async (importOriginal) => {
     ...actual,
     useGbpRate: (enabled: boolean) => {
       gbpState.enabled = enabled
-      return { quote: gbpState.quote, loading: false, failed: false }
+      return { quote: gbpState.quote, loading: gbpState.loading, failed: gbpState.failed }
     },
   }
 })
 
+import { GBP_RATE_URL, useGbpRateStore } from "@/lib/gbp-rate"
 import { ProviderDetailPage, type ProviderDetailPageProps } from "@/pages/provider-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { MetricLine } from "@/lib/plugin-types"
@@ -44,6 +47,7 @@ function createPlugin({
   error = null,
   links,
   lastUpdatedAt = null,
+  lastManualRefreshAt = null,
 }: {
   id?: string
   name?: string
@@ -55,6 +59,7 @@ function createPlugin({
   error?: string | null
   links?: DisplayPluginState["meta"]["links"]
   lastUpdatedAt?: number | null
+  lastManualRefreshAt?: number | null
 }): DisplayPluginState {
   return {
     meta: {
@@ -77,7 +82,7 @@ function createPlugin({
       : null,
     loading,
     error,
-    lastManualRefreshAt: null,
+    lastManualRefreshAt,
     lastUpdatedAt,
   }
 }
@@ -91,7 +96,6 @@ function createProps(overrides: Partial<ProviderDetailPageProps> = {}): Provider
     timeFormatMode: "auto",
     onResetTimerDisplayModeToggle: vi.fn(),
     onBack: vi.fn(),
-    onOpenSettings: vi.fn(),
     ...overrides,
   }
 }
@@ -105,8 +109,16 @@ describe("ProviderDetailPage", () => {
     openUrlMock.mockReset()
     openUrlMock.mockResolvedValue(undefined)
     gbpState.quote = null
+    gbpState.loading = false
+    gbpState.failed = false
     gbpState.enabled = false
+    useGbpRateStore.setState({ quote: null, loading: false, failed: false })
     useAppPreferencesStore.getState().resetState()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it("shows not found when plugin missing", () => {
@@ -240,13 +252,100 @@ describe("ProviderDetailPage", () => {
     const { rerender } = render(<ProviderDetailPage {...createProps({ plugin })} />)
     expect(gbpState.enabled).toBe(true)
     expect(screen.getByText("$18.42")).toBeInTheDocument()
-    expect(screen.getByText("GBP conversion unavailable; showing USD.")).toBeInTheDocument()
+    const fallbackStatuses = screen.getAllByText("GBP conversion unavailable; showing USD.")
+    expect(fallbackStatuses.length).toBeGreaterThan(0)
+    expect(fallbackStatuses[0]).toHaveAttribute("role", "status")
+    expect(screen.queryByRole("button", { name: "Retry GBP rate" })).toBeNull()
 
     gbpState.quote = { rate: 0.8, date: "2026-12-19", fetchedAt: NOW }
     rerender(<ProviderDetailPage {...createProps({ plugin })} />)
     expect(screen.getByText("≈ £14.74")).toBeInTheDocument()
     expect(screen.queryByText("GBP conversion unavailable; showing USD.")).not.toBeInTheDocument()
     expect(screen.getByText("≈ £9.26")).toBeInTheDocument()
+    expect(screen.getByText("$18.42 USD · ECB rate 2026-12-19")).toBeInTheDocument()
+    expect(screen.getByText("$11.58 USD · ECB rate 2026-12-19")).toBeInTheDocument()
+  })
+
+  it("shows loading GBP rate status without retry while the rate loads", () => {
+    const plugin = createPlugin({
+      id: "openrouter",
+      name: "OpenRouter",
+      dataLines: [
+        { type: "text", label: "Account balance", value: "$18.42", amountUsd: 18.42 },
+        { type: "text", label: "This month", value: "$11.58", amountUsd: 11.58 },
+      ],
+      lastUpdatedAt: NOW,
+    })
+    useAppPreferencesStore.getState().setBalanceCurrency("GBP")
+    gbpState.loading = true
+
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    const statuses = screen.getAllByText("Loading GBP rate; showing USD.")
+    expect(statuses.length).toBeGreaterThan(0)
+    expect(statuses[0]).toHaveAttribute("role", "status")
+    expect(screen.queryByRole("button", { name: "Retry GBP rate" })).toBeNull()
+  })
+
+  it("shows cached GBP rate provenance and retry when the rate fetch failed", async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn().mockRejectedValue(new Error("offline"))
+    vi.stubGlobal("fetch", fetchMock)
+    const plugin = createPlugin({
+      id: "openrouter",
+      name: "OpenRouter",
+      dataLines: [
+        { type: "text", label: "Account balance", value: "$18.42", amountUsd: 18.42 },
+        { type: "text", label: "This month", value: "$11.58", amountUsd: 11.58 },
+      ],
+      lastUpdatedAt: NOW,
+    })
+    useAppPreferencesStore.getState().setBalanceCurrency("GBP")
+    gbpState.quote = { rate: 0.8, date: "2026-12-19", fetchedAt: NOW }
+    gbpState.failed = true
+
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    expect(screen.getByText("≈ £14.74")).toBeInTheDocument()
+    expect(screen.getByText("$18.42 USD · ECB rate 2026-12-19 (cached)")).toBeInTheDocument()
+    const more = screen.getByText("More from OpenRouter").closest("details")!
+    expect(within(more).getByText("≈ £9.26")).toBeInTheDocument()
+    expect(within(more).getByText("$11.58 USD · ECB rate 2026-12-19 (cached)")).toBeInTheDocument()
+    const retryButtons = screen.getAllByRole("button", { name: "Retry GBP rate" })
+    expect(retryButtons).toHaveLength(2)
+    expect(within(more).getByRole("button", { name: "Retry GBP rate" })).toBeInTheDocument()
+
+    await user.click(retryButtons[0]!)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(fetchMock).toHaveBeenCalledWith(
+      GBP_RATE_URL,
+      expect.objectContaining({ credentials: "omit" })
+    )
+    await waitFor(() => expect(useGbpRateStore.getState().loading).toBe(false))
+    expect(useGbpRateStore.getState().failed).toBe(true)
+  })
+
+  it("falls back to USD with retry when no GBP quote exists and the fetch failed", () => {
+    const plugin = createPlugin({
+      id: "openrouter",
+      name: "OpenRouter",
+      dataLines: [
+        { type: "text", label: "Account balance", value: "$18.42", amountUsd: 18.42 },
+        { type: "text", label: "This month", value: "$11.58", amountUsd: 11.58 },
+      ],
+      lastUpdatedAt: NOW,
+    })
+    useAppPreferencesStore.getState().setBalanceCurrency("GBP")
+    gbpState.failed = true
+
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    expect(screen.getByText("$18.42")).toBeInTheDocument()
+    expect(screen.getByText("$11.58")).toBeInTheDocument()
+    const statuses = screen.getAllByText("GBP conversion unavailable; showing USD.")
+    expect(statuses).toHaveLength(2)
+    expect(statuses[0]).toHaveAttribute("role", "status")
+    expect(screen.getAllByRole("button", { name: "Retry GBP rate" })).toHaveLength(2)
   })
 
   it.each(["openrouter", "cheaperinference"])("renders API key settings for %s", async (id) => {
@@ -257,6 +356,64 @@ describe("ProviderDetailPage", () => {
     expect(screen.getByLabelText("API key")).toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "Save key" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "All providers" })).toBeInTheDocument()
+  })
+
+  it("opens the API key disclosure and focuses the key input from the error recovery action", async () => {
+    const user = userEvent.setup()
+    const plugin = createPlugin({ id: "openrouter", name: "OpenRouter", error: "API key missing" })
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    const disclosure = screen.getByText("API key", { selector: "summary" }).closest("details")!
+    expect(disclosure.open).toBe(false)
+    expect(screen.queryByText(/Settings/)).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Add API key" }))
+    expect(disclosure.open).toBe(true)
+    const input = await screen.findByLabelText("API key")
+    await waitFor(() => expect(input).toHaveFocus())
+  })
+
+  it("does not steal focus when the API key disclosure is opened manually", async () => {
+    const user = userEvent.setup()
+    const plugin = createPlugin({ id: "openrouter", name: "OpenRouter" })
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    await user.click(screen.getByText("API key", { selector: "summary" }))
+    const input = screen.getByLabelText("API key")
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).not.toHaveFocus()
+  })
+
+  it("passes refresh cooldown from lastManualRefreshAt and re-enables retry after it expires", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"))
+    const onRetry = vi.fn()
+    const plugin = createPlugin({
+      id: "codex",
+      name: "Codex",
+      error: "Not logged in",
+      lastManualRefreshAt: Date.now(),
+    })
+    render(<ProviderDetailPage {...createProps({ plugin, onRetry })} />)
+
+    const check = screen.getByRole("button", { name: "Check connection" })
+    expect(check).toBeDisabled()
+    expect(screen.getByText("Available in 5m 0s")).toBeInTheDocument()
+
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(screen.getByText("Available in 4m 59s")).toBeInTheDocument()
+    expect(check).toBeDisabled()
+
+    act(() => {
+      vi.advanceTimersByTime(299_000)
+    })
+    expect(screen.queryByText(/Available in/)).toBeNull()
+    expect(check).toBeEnabled()
+
+    fireEvent.click(check)
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it("shows loading and no-reading states when no lines exist yet", () => {

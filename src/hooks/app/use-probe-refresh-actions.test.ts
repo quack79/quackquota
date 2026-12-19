@@ -97,6 +97,105 @@ describe("useProbeRefreshActions", () => {
     nowSpy.mockRestore()
   })
 
+  it("blocks retries while loading, in flight, or cooling down", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const resetAutoUpdateSchedule = vi.fn()
+
+    const { result } = renderHook(() =>
+      useProbeRefreshActions({
+        pluginSettings: { order: ["loading", "in-flight", "cool"], disabled: [] },
+        pluginStatesRef: {
+          current: {
+            loading: { data: null, loading: true, error: null, lastManualRefreshAt: null, lastUpdatedAt: null },
+            "in-flight": { data: null, loading: false, error: null, lastManualRefreshAt: null, lastUpdatedAt: null },
+            cool: { data: null, loading: false, error: null, lastManualRefreshAt: 999_000, lastUpdatedAt: null },
+          },
+        },
+        manualRefreshIdsRef: { current: new Set<string>(["in-flight"]) },
+        resetAutoUpdateSchedule,
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins: vi.fn(),
+        startBatch,
+      })
+    )
+
+    act(() => {
+      result.current.handleRetryPlugin("loading")
+      result.current.handleRetryPlugin("in-flight")
+      result.current.handleRetryPlugin("cool")
+    })
+
+    expect(startBatch).not.toHaveBeenCalled()
+    expect(resetAutoUpdateSchedule).not.toHaveBeenCalled()
+    nowSpy.mockRestore()
+  })
+
+  it("lets credential changes bypass cooldown but not loading or in-flight blocks", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+
+    const { result } = renderHook(() =>
+      useProbeRefreshActions({
+        pluginSettings: { order: ["loading", "in-flight", "cool"], disabled: [] },
+        pluginStatesRef: {
+          current: {
+            loading: { data: null, loading: true, error: null, lastManualRefreshAt: 999_000, lastUpdatedAt: null },
+            "in-flight": { data: null, loading: false, error: null, lastManualRefreshAt: 999_000, lastUpdatedAt: null },
+            cool: { data: null, loading: false, error: null, lastManualRefreshAt: 999_000, lastUpdatedAt: null },
+          },
+        },
+        manualRefreshIdsRef: { current: new Set<string>(["in-flight"]) },
+        resetAutoUpdateSchedule: vi.fn(),
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins: vi.fn(),
+        startBatch,
+      })
+    )
+
+    act(() => {
+      result.current.handleRetryPlugin("loading", true)
+      result.current.handleRetryPlugin("in-flight", true)
+      result.current.handleRetryPlugin("cool", true)
+    })
+
+    expect(startBatch).toHaveBeenCalledTimes(1)
+    expect(startBatch).toHaveBeenCalledWith(["cool"])
+    nowSpy.mockRestore()
+  })
+
+  it("refresh-all skips cooling providers but refreshes eligible ones", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const setLoadingForPlugins = vi.fn()
+
+    const { result } = renderHook(() =>
+      useProbeRefreshActions({
+        pluginSettings: { order: ["cool", "expired", "ready"], disabled: [] },
+        pluginStatesRef: {
+          current: {
+            cool: { data: null, loading: false, error: null, lastManualRefreshAt: 940_000, lastUpdatedAt: null },
+            expired: { data: null, loading: false, error: null, lastManualRefreshAt: 700_000, lastUpdatedAt: null },
+            ready: { data: null, loading: false, error: null, lastManualRefreshAt: null, lastUpdatedAt: null },
+          },
+        },
+        manualRefreshIdsRef: { current: new Set<string>() },
+        resetAutoUpdateSchedule: vi.fn(),
+        setLoadingForPlugins,
+        setErrorForPlugins: vi.fn(),
+        startBatch,
+      })
+    )
+
+    act(() => {
+      result.current.handleRefreshAll()
+    })
+
+    expect(setLoadingForPlugins).toHaveBeenCalledWith(["expired", "ready"])
+    expect(startBatch).toHaveBeenCalledWith(["expired", "ready"])
+    nowSpy.mockRestore()
+  })
+
   it("returns early when settings are unavailable or no plugins are eligible", () => {
     const startBatch = vi.fn()
     const resetAutoUpdateSchedule = vi.fn()

@@ -82,6 +82,7 @@
   --qq-empty: #505e59;
   --qq-soon: #136075;
   --qq-focus: #005b46;
+  --qq-focus-on-header: #ffffff;
   --qq-header: #095341;
   --qq-header-ink: #ffffff;
   --qq-header-sub: #dfefe3;
@@ -138,6 +139,7 @@
   --qq-empty: #c0c8c3;
   --qq-soon: #89dce1;
   --qq-focus: #c1ffdb;
+  --qq-focus-on-header: #ffffff;
   --qq-header: #084d3d;
   --qq-header-ink: #ffffff;
   --qq-header-sub: #c3e5d5;
@@ -213,6 +215,10 @@
   :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
     outline: 2px solid var(--qq-focus);
     outline-offset: 2px;
+  }
+
+  .qq-header :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: var(--qq-focus-on-header);
   }
 }
 

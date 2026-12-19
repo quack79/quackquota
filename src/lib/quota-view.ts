@@ -181,6 +181,10 @@ function findByLabel<T extends MetricLine>(lines: MetricLine[], label: string, g
   return found ? (found as T) : null
 }
 
+function isNoUsageDataBadge(line: MetricLine): boolean {
+  return line.type === "badge" && /no usage data/i.test(line.text)
+}
+
 export function getWeeklyProgressLine(plugin: QuotaPlugin): ProgressLine | null {
   const lines = plugin.data?.lines ?? []
   if (lines.length === 0) return null
@@ -210,6 +214,8 @@ export function getPrimaryProgressLine(
   const overviewLine = lines.find((line) => isProgress(line) && labels.has(line.label))
   if (overviewLine && isProgress(overviewLine)) return { line: overviewLine, isWeekly: false }
 
+  if (labels.size > 0) return null
+
   const first = lines.find(isProgress)
   return first ? { line: first, isWeekly: false } : null
 }
@@ -218,18 +224,23 @@ export function getOverviewTextLine(plugin: QuotaPlugin): MetricLine | null {
   const lines = plugin.data?.lines ?? []
   if (lines.length === 0) return null
   const labels = overviewLabels(plugin.meta)
+  const overviewLines = lines.filter((line) => labels.has(line.label))
 
-  const balance = lines.find(
-    (line) => isText(line) && typeof line.amountUsd === "number" && labels.has(line.label)
-  )
-  if (balance) return balance
-  const anyBalance = lines.find(
+  const balance = overviewLines.find(
     (line) => isText(line) && typeof line.amountUsd === "number"
   )
-  if (anyBalance) return anyBalance
-  const overviewLine = lines.find((line) => labels.has(line.label))
-  if (overviewLine) return overviewLine
-  return labels.size === 0 ? (lines[0] ?? null) : null
+  if (balance) return balance
+  if (overviewLines.length > 0) return overviewLines[0]
+
+  if (labels.size === 0) {
+    const anyBalance = lines.find(
+      (line) => isText(line) && typeof line.amountUsd === "number"
+    )
+    if (anyBalance) return anyBalance
+    return lines[0] ?? null
+  }
+
+  return lines.find(isNoUsageDataBadge) ?? null
 }
 
 export function deriveProgressState(
@@ -252,9 +263,10 @@ export function formatAllowanceValue(
   displayMode: DisplayMode
 ): string {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 0
-  const clampedUsed = Math.min(Math.max(0, Number.isFinite(used) ? used : 0), safeLimit)
-  const remaining = Math.max(0, safeLimit - clampedUsed)
-  const shown = displayMode === "used" ? clampedUsed : remaining
+  const safeUsed =
+    safeLimit > 0 && Number.isFinite(used) ? Math.max(0, used) : 0
+  const remaining = Math.max(0, safeLimit - safeUsed)
+  const shown = displayMode === "used" ? safeUsed : remaining
   const suffix = displayMode === "used" ? "used" : "left"
 
   if (format.kind === "percent") {
@@ -281,7 +293,7 @@ export function formatResetLabel(
 
 function connectHint(plugin: QuotaPlugin): string {
   if (plugin.meta.id === "openrouter" || plugin.meta.id === "cheaperinference") {
-    return "Add an API key in Settings"
+    return `Open ${plugin.meta.name} to add an API key`
   }
   return `Open ${plugin.meta.name} to connect`
 }
@@ -357,9 +369,11 @@ export function getOverviewMetric(
     const { line, isWeekly } = progress
     const limit = line.limit
     const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 0
-    const used = safeLimit > 0 ? Math.min(Math.max(0, line.used), safeLimit) : 0
-    const remainingPercent = safeLimit > 0 ? clamp01((safeLimit - used) / safeLimit) * 100 : 0
-    const usedPercent = 100 - remainingPercent
+    const used =
+      safeLimit > 0 && Number.isFinite(line.used) ? Math.max(0, line.used) : 0
+    const usedPercent = safeLimit > 0 ? (used / safeLimit) * 100 : 0
+    const remainingPercent =
+      safeLimit > 0 ? Math.max(0, 100 - usedPercent) : 0
     const resetMs = parseTimestamp(line.resetsAt)
     const metricState = deriveProgressState(remainingPercent, resetMs, now)
     const resetText = formatResetLabel(line.resetsAt, {
@@ -385,6 +399,29 @@ export function getOverviewMetric(
 
   const textLine = getOverviewTextLine(plugin)
   if (textLine) {
+    if (textLine.type === "badge") {
+      if (isNoUsageDataBadge(textLine)) {
+        return {
+          state: "unavailable",
+          tone: QUOTA_STATE_TONES.unavailable,
+          statusLabel: QUOTA_STATE_LABELS.unavailable,
+          valueText: textLine.text,
+          windowLabel: textLine.label,
+          trackFraction: null,
+          kind: "status",
+        }
+      }
+      return {
+        state: "normal",
+        tone: "normal",
+        statusLabel: QUOTA_STATE_LABELS.normal,
+        valueText: textLine.text,
+        windowLabel: textLine.label,
+        trackFraction: null,
+        kind: "text",
+        lineLabel: textLine.label,
+      }
+    }
     if (isText(textLine) && typeof textLine.amountUsd === "number") {
       return {
         state: "normal",
@@ -432,9 +469,10 @@ export function getWindowDetail(
   const now = options.now ?? Date.now()
   const timeFormatMode = options.timeFormatMode ?? "auto"
   const safeLimit = Number.isFinite(line.limit) && line.limit > 0 ? line.limit : 0
-  const used = safeLimit > 0 ? Math.min(Math.max(0, line.used), safeLimit) : 0
-  const usedPercent = safeLimit > 0 ? clamp01(used / safeLimit) * 100 : 0
-  const remainingPercent = 100 - usedPercent
+  const used =
+    safeLimit > 0 && Number.isFinite(line.used) ? Math.max(0, line.used) : 0
+  const usedPercent = safeLimit > 0 ? (used / safeLimit) * 100 : 0
+  const remainingPercent = safeLimit > 0 ? Math.max(0, 100 - usedPercent) : 0
   const resetMs = parseTimestamp(line.resetsAt)
   const state = deriveProgressState(remainingPercent, resetMs, now)
   const tone = quotaTone(state)

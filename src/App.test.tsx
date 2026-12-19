@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 
@@ -1773,6 +1773,195 @@ describe("App", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("disables the header refresh with a cooldown countdown while keeping footer refresh available when another provider is eligible", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+        state.probeHandlers?.onResult({
+          providerId: "b",
+          displayName: "Beta",
+          iconUrl: "icon-b",
+          lines: [{ type: "text", label: "Now", value: "B" }],
+        })
+      })
+
+      fireEvent.click(screen.getByRole("button", { name: /^Beta,/ }))
+      expect(screen.getByRole("heading", { name: "Beta" })).toBeInTheDocument()
+
+      const headerRefresh = screen.getByRole("button", { name: "Refresh provider" })
+      expect(headerRefresh).toBeEnabled()
+      fireEvent.click(headerRefresh)
+      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"]))
+      expect(screen.getByRole("button", { name: "Refresh provider" })).toBeDisabled()
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "b",
+          displayName: "Beta",
+          iconUrl: "icon-b",
+          lines: [{ type: "text", label: "Now", value: "B" }],
+        })
+      })
+
+      const coolingHeader = screen.getByRole("button", {
+        name: /^Refresh provider · Available in /,
+      })
+      expect(coolingHeader).toBeDisabled()
+      expect(coolingHeader).toHaveAttribute("title", "Available in 5m 0s")
+
+      fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+      expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Refresh usage" })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("disables footer Refresh with a ticking countdown when every provider is cooling down", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a"], disabled: [] })
+      render(<App />)
+      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+      })
+
+      fireEvent.click(screen.getByRole("button", { name: "Refresh usage" }))
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+      })
+
+      const refresh = screen.getByRole("button", { name: "Refresh usage · Available in 5m 0s" })
+      expect(refresh).toBeDisabled()
+      expect(screen.getByText("Refresh in 5m 0s")).toBeInTheDocument()
+
+      const callsBefore = state.startBatchMock.mock.calls.length
+      fireEvent.click(refresh)
+      expect(state.startBatchMock.mock.calls.length).toBe(callsBefore)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(65_000)
+      })
+      expect(screen.getByRole("button", { name: "Refresh usage · Available in 3m 55s" })).toBeDisabled()
+      expect(screen.getByText("Refresh in 3m 55s")).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("resets scroll on provider detail and restores scroll and row focus on back", async () => {
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+    state.probeHandlers?.onResult({
+      providerId: "a",
+      displayName: "Alpha",
+      iconUrl: "icon-a",
+      lines: [{ type: "text", label: "Now", value: "A" }],
+    })
+    state.probeHandlers?.onResult({
+      providerId: "b",
+      displayName: "Beta",
+      iconUrl: "icon-b",
+      lines: [{ type: "text", label: "Now", value: "B" }],
+    })
+
+    const betaRow = await screen.findByRole("button", { name: /^Beta,/ })
+    await screen.findByRole("button", { name: /^Alpha,/ })
+    const body = document.querySelector<HTMLElement>(".qq-body")
+    expect(body).not.toBeNull()
+    body!.scrollTop = 201
+
+    await userEvent.click(betaRow)
+    await screen.findByRole("heading", { name: "Beta" })
+    expect(body!.scrollTop).toBe(0)
+
+    await userEvent.click(screen.getByRole("button", { name: "Usage" }))
+    await screen.findByRole("heading", { name: "Usage" })
+    expect(body!.scrollTop).toBe(201)
+    const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="b"]')
+    expect(restoredRow).not.toBeNull()
+    await waitFor(() => expect(restoredRow).toHaveFocus())
+  })
+
+  it("falls back to focusing the view title when the originating provider row is gone", async () => {
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+    state.probeHandlers?.onResult({
+      providerId: "a",
+      displayName: "Alpha",
+      iconUrl: "icon-a",
+      lines: [{ type: "text", label: "Now", value: "A" }],
+    })
+    state.probeHandlers?.onResult({
+      providerId: "b",
+      displayName: "Beta",
+      iconUrl: "icon-b",
+      lines: [{ type: "text", label: "Now", value: "B" }],
+    })
+
+    await userEvent.click(await screen.findByRole("button", { name: /^Beta,/ }))
+    await screen.findByRole("heading", { name: "Beta" })
+
+    act(() => {
+      useAppPluginStore.setState({
+        pluginSettings: { order: ["a", "b"], disabled: ["b"] },
+      })
+    })
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toHaveFocus())
+  })
+
+  it("resets scroll between non-home routes and restores home scroll with title focus on Escape", async () => {
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+    const body = document.querySelector<HTMLElement>(".qq-body")
+    expect(body).not.toBeNull()
+    body!.scrollTop = 120
+
+    await userEvent.click(screen.getByRole("button", { name: "About QuackQuota" }))
+    await screen.findByRole("heading", { name: "About" })
+    expect(body!.scrollTop).toBe(0)
+
+    body!.scrollTop = 77
+    await userEvent.click(screen.getByRole("button", { name: "What's new" }))
+    await screen.findByRole("heading", { name: "Changelog" })
+    expect(body!.scrollTop).toBe(0)
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument())
+    expect(body!.scrollTop).toBe(120)
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toHaveFocus())
   })
 
   it("updates tray icon without requestAnimationFrame (regression test for hidden panel)", async () => {

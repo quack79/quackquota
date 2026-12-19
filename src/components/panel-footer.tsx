@@ -1,7 +1,8 @@
 import { useMemo } from "react";
-import { RefreshCw } from "lucide-react";
+import { Hourglass, RefreshCw } from "lucide-react";
 import type { UpdateStatus } from "@/hooks/use-app-update";
 import { useNowTicker } from "@/hooks/use-now-ticker";
+import { formatRefreshCooldown } from "@/lib/refresh-eligibility";
 import type { TimeFormatMode } from "@/lib/settings";
 import { formatClockTime } from "@/lib/quota-view";
 
@@ -16,6 +17,8 @@ export interface PanelFooterProps {
   onUpdateInstall: () => void;
   onUpdateCheck: () => void;
   onRefreshAll?: () => void;
+  refreshEligible?: boolean;
+  refreshCooldownRemainingMs?: number;
   onShowAbout: () => void;
 }
 
@@ -93,6 +96,8 @@ export function PanelFooter({
   onUpdateInstall,
   onUpdateCheck,
   onRefreshAll,
+  refreshEligible,
+  refreshCooldownRemainingMs = 0,
   onShowAbout,
 }: PanelFooterProps) {
   const countdownEnabled = !hasErrors && autoUpdateNextAt !== null;
@@ -100,6 +105,17 @@ export function PanelFooter({
     enabled: countdownEnabled,
     resetKey: autoUpdateNextAt,
   });
+
+  const canRefresh = refreshEligible ?? !refreshing;
+  const refreshCoolingDown =
+    enabledCount > 0 && !canRefresh && refreshCooldownRemainingMs > 0;
+  const refreshLoading = !canRefresh && !refreshCoolingDown;
+  const refreshCooldownLabel = refreshCoolingDown
+    ? formatRefreshCooldown(refreshCooldownRemainingMs)
+    : null;
+  const refreshText = refreshCooldownLabel
+    ? `Refresh in ${refreshCooldownLabel.replace(/^Available in /, "")}`
+    : "Refresh";
 
   const countdown = useMemo(() => {
     if (autoUpdateNextAt === null) return null;
@@ -150,14 +166,23 @@ export function PanelFooter({
                 onRefreshAll?.();
               }}
               className="inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-[7px] px-1 py-0.5 font-semibold text-qq-muted transition-colors hover:bg-qq-lift hover:text-qq-ink disabled:opacity-55"
-              aria-label="Refresh usage"
-              disabled={refreshing}
+              aria-label={
+                refreshCooldownLabel
+                  ? `Refresh usage · ${refreshCooldownLabel}`
+                  : "Refresh usage"
+              }
+              title={refreshCooldownLabel ?? undefined}
+              disabled={!canRefresh}
             >
-              <RefreshCw
-                className={refreshing ? "h-3 w-3 animate-spin" : "h-3 w-3"}
-                aria-hidden="true"
-              />
-              Refresh
+              {refreshCoolingDown ? (
+                <Hourglass className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <RefreshCw
+                  className={refreshLoading ? "h-3 w-3 animate-spin" : "h-3 w-3"}
+                  aria-hidden="true"
+                />
+              )}
+              {refreshText}
             </button>
           )}
           <button

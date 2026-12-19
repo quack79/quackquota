@@ -193,7 +193,6 @@ export function AppContent({
       timeFormatMode={timeFormatMode}
       onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
       onBack={() => setActiveView("home")}
-      onOpenSettings={onOpenSettings}
     />
   )
 }

@@ -34,6 +34,7 @@ export function QuotaRow({
   return (
     <button
       type="button"
+      data-quota-provider={id}
       aria-label={ariaLabel}
       title={!loading && resetTitle ? resetTitle : undefined}
       onClick={() => onSelect(id)}

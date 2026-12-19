@@ -1,6 +1,7 @@
 import { useCallback } from "react"
 import type { MutableRefObject } from "react"
-import { REFRESH_COOLDOWN_MS, getEnabledPluginIds, type PluginSettings } from "@/lib/settings"
+import { getRefreshEligibility } from "@/lib/refresh-eligibility"
+import { getEnabledPluginIds, type PluginSettings } from "@/lib/settings"
 import type { PluginState } from "@/hooks/app/types"
 
 type UseProbeRefreshActionsArgs = {
@@ -44,10 +45,14 @@ export function useProbeRefreshActions({
   const handleRetryPlugin = useCallback(
     (id: string, credentialsChanged = false) => {
       const currentState = pluginStatesRef.current[id]
-      if (currentState?.loading) return
-      if (manualRefreshIdsRef.current.has(id)) return
-      const lastManualRefreshAt = currentState?.lastManualRefreshAt
-      if (!credentialsChanged && lastManualRefreshAt && Date.now() - lastManualRefreshAt < REFRESH_COOLDOWN_MS) return
+      const eligibility = getRefreshEligibility({
+        loading: currentState?.loading,
+        inFlight: manualRefreshIdsRef.current.has(id),
+        lastManualRefreshAt: currentState?.lastManualRefreshAt,
+        now: Date.now(),
+        ignoreCooldown: credentialsChanged,
+      })
+      if (!eligibility.eligible) return
 
       resetAutoUpdateSchedule()
       startManualRefresh([id], "Failed to retry plugin:", credentialsChanged)
@@ -63,11 +68,12 @@ export function useProbeRefreshActions({
     const now = Date.now()
     const eligibleIds = enabledIds.filter((id) => {
       const currentState = pluginStatesRef.current[id]
-      if (currentState?.loading) return false
-      if (manualRefreshIdsRef.current.has(id)) return false
-      const lastManualRefreshAt = currentState?.lastManualRefreshAt
-      if (!lastManualRefreshAt) return true
-      return now - lastManualRefreshAt >= REFRESH_COOLDOWN_MS
+      return getRefreshEligibility({
+        loading: currentState?.loading,
+        inFlight: manualRefreshIdsRef.current.has(id),
+        lastManualRefreshAt: currentState?.lastManualRefreshAt,
+        now,
+      }).eligible
     })
     if (eligibleIds.length === 0) return
 
