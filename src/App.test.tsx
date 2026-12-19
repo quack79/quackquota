@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 
@@ -299,6 +299,156 @@ describe("App", () => {
     await waitFor(() => expect(state.migrateLegacyTraySettingsMock).toHaveBeenCalled())
     expect(screen.getByText("Alpha")).toBeInTheDocument()
     expect(state.setSizeMock).toHaveBeenCalled()
+  })
+
+  it("excludes fixture rows from the usage summary count and attention", async () => {
+    const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
+    const fetchedAt = new Date().toISOString()
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            accountsSupported: true,
+            lines: [{ type: "progress", label: "Session", scope: "overview" }],
+            primaryCandidates: ["Session"],
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+          {
+            id: "a:work",
+            providerId: "a",
+            kind: "folder",
+            displayLabel: "Work",
+            configDir: "/tmp/a-work",
+            enabled: true,
+          },
+          {
+            id: "a:fixture",
+            providerId: "a",
+            kind: "fixture",
+            displayLabel: "Test account 3",
+            fixture: "a-test-3",
+            enabled: true,
+          },
+        ]
+      }
+      if (command === "get_cached_usage") {
+        return [
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 40,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            accountId: "a:work",
+            accountLabel: "Work",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 80,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            accountId: "a:fixture",
+            accountLabel: "Test account 3",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 95,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("2 accounts · All checked")).toBeInTheDocument()
+    const fixtureRow = screen.getByRole("button", {
+      name: /^Alpha, Test account 3, Test, Near limit/,
+    })
+    expect(within(fixtureRow).getByText("Test")).toBeInTheDocument()
+  })
+
+  it("uses a singular provider count for one non-fixture row", async () => {
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+          {
+            id: "a:fixture",
+            providerId: "a",
+            kind: "fixture",
+            displayLabel: "Test account",
+            fixture: "a-test",
+            enabled: true,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("1 provider · All checked")).toBeInTheDocument()
   })
 
   it("calls migrateLegacyTraySettings before loadMenubarIconStyle during bootstrap", async () => {

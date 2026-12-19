@@ -12,12 +12,14 @@ type UseProbeArgs = {
   pluginSettings: PluginSettings | null
   autoUpdateInterval: AutoUpdateIntervalMinutes
   onProbeResult?: () => void
+  onBatchComplete?: () => void
 }
 
 export function useProbe({
   pluginSettings,
   autoUpdateInterval,
   onProbeResult,
+  onBatchComplete,
 }: UseProbeArgs) {
   const {
     pluginStates,
@@ -29,7 +31,9 @@ export function useProbe({
     hydrateFromCache,
   } = useProbeState({ onProbeResult })
 
-  const handleBatchComplete = useCallback(() => {}, [])
+  const handleBatchComplete = useCallback(() => {
+    onBatchComplete?.()
+  }, [onBatchComplete])
 
   const { startBatch } = useProbeEvents({
     onResult: handleProbeResult,

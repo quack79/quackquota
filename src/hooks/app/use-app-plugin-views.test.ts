@@ -216,11 +216,12 @@ describe("useAppPluginViews accounts", () => {
     expect(result.current.displayPlugins[1]?.data?.accountLabel).toBe("Work")
   })
 
-  it("hides the default row when an extra account has the same identity", () => {
+  it("hides matching saved accounts and keeps the default row", () => {
     const identity = { key: "acct-1", email: "work@acme.co" }
     const savedAccount = {
       ...workAccount,
       identity,
+      matchesDefault: true,
     }
     const { result } = renderHook(() =>
       useAppPluginViews({
@@ -263,7 +264,57 @@ describe("useAppPluginViews accounts", () => {
     )
 
     expect(result.current.displayPlugins).toHaveLength(1)
-    expect(result.current.displayPlugins[0]?.accountKey).toBe(savedAccount.id)
+    expect(result.current.displayPlugins[0]?.accountKey).toBe("codex")
+    expect(result.current.displayPlugins[0]?.account).toEqual(defaultAccount)
+  })
+
+  it("never hides the default row based on matching identities alone", () => {
+    const identity = { key: "acct-1", email: "work@acme.co" }
+    const savedAccount = { ...workAccount, identity }
+    const { result } = renderHook(() =>
+      useAppPluginViews({
+        activeView: "home",
+        setActiveView: vi.fn(),
+        pluginSettings: { order: ["codex"], disabled: [] },
+        pluginsMeta: [createPluginMeta("codex", "Codex")],
+        pluginStates: {
+          codex: {
+            data: {
+              providerId: "codex",
+              displayName: "Codex",
+              iconUrl: "",
+              lines: [],
+              accountIdentity: identity,
+            },
+            loading: false,
+            error: null,
+            lastManualRefreshAt: null,
+            lastUpdatedAt: 1,
+          },
+          [savedAccount.id]: {
+            data: {
+              providerId: "codex",
+              displayName: "Codex",
+              iconUrl: "",
+              lines: [],
+              accountId: savedAccount.id,
+              accountLabel: "Work",
+              accountIdentity: identity,
+            },
+            loading: false,
+            error: null,
+            lastManualRefreshAt: null,
+            lastUpdatedAt: 1,
+          },
+        },
+        accounts: [defaultAccount, savedAccount],
+      })
+    )
+
+    expect(result.current.displayPlugins.map((row) => row.accountKey)).toEqual([
+      "codex",
+      savedAccount.id,
+    ])
   })
 
   it("selects an extra account by active view and hides disabled extras", () => {

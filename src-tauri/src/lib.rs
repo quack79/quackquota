@@ -1,6 +1,6 @@
+mod accounts;
 #[cfg(target_os = "macos")]
 mod app_nap;
-mod accounts;
 mod config;
 mod legacy_migration;
 mod local_http_api;
@@ -149,9 +149,19 @@ fn read_auto_update_interval_minutes(app_handle: &tauri::AppHandle) -> u64 {
 
 /// Build a one-line "Provider: Metric NN%" summary for the tray tooltip, using
 /// the provider's first progress metric (falling back to its first badge).
-#[cfg(target_os = "windows")]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn summarize_output(output: &plugin_engine::runtime::PluginOutput) -> Option<String> {
     use plugin_engine::runtime::MetricLine;
+    let account_label = output
+        .account_id
+        .as_deref()
+        .and(output.account_label.as_deref())
+        .map(str::trim)
+        .filter(|label| !label.is_empty());
+    let name = match account_label {
+        Some(label) => format!("{} ({})", output.display_name, label),
+        None => output.display_name.clone(),
+    };
     for line in &output.lines {
         if let MetricLine::Progress {
             label, used, limit, ..
@@ -162,15 +172,32 @@ fn summarize_output(output: &plugin_engine::runtime::PluginOutput) -> Option<Str
             } else {
                 0
             };
-            return Some(format!("{}: {} {}%", output.display_name, label, pct));
+            return Some(format!("{}: {} {}%", name, label, pct));
         }
     }
     for line in &output.lines {
         if let MetricLine::Badge { label, text, .. } = line {
-            return Some(format!("{}: {} {}", output.display_name, label, text));
+            return Some(format!("{}: {} {}", name, label, text));
         }
     }
     None
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn background_refresh_targets(
+    provider_accounts: &[accounts::ProviderAccount],
+    provider_id: &str,
+) -> Vec<accounts::ProviderAccount> {
+    provider_accounts
+        .iter()
+        .filter(|account| {
+            account.provider_id == provider_id
+                && account.enabled
+                && account.kind != accounts::AccountKind::Fixture
+                && !account.matches_default
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(target_os = "windows")]
@@ -204,14 +231,11 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
     let mut summary: Vec<String> = Vec::new();
     let provider_accounts = accounts::list_accounts(&plugins, &app_data_dir);
     for plugin in plugins.iter().filter(|p| enabled.contains(&p.manifest.id)) {
-        let targets: Vec<accounts::ProviderAccount> = provider_accounts
-            .iter()
-            .filter(|account| account.provider_id == plugin.manifest.id && account.enabled)
-            .cloned()
-            .collect();
+        let targets = background_refresh_targets(&provider_accounts, &plugin.manifest.id);
         for account in targets {
             let probe_account = accounts::ProbeAccount::from_provider_account(&account);
-            let output = accounts::probe_account(plugin, &app_data_dir, &app_version, &probe_account);
+            let output =
+                accounts::probe_account(plugin, &app_data_dir, &app_version, &probe_account);
             let has_error = output.lines.iter().any(|line| {
                 matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
             });
@@ -398,6 +422,7 @@ fn select_probe_jobs(
             if let Some(account) = provider_accounts.iter().find(|account| {
                 account.id == key
                     && account.enabled
+                    && !account.matches_default
                     && plugin_by_id.contains_key(account.provider_id.as_str())
             }) {
                 selected.push(account);
@@ -412,15 +437,17 @@ fn select_probe_jobs(
             if !plugin_by_id.contains_key(provider_id.as_str()) {
                 continue;
             }
-            for account in provider_accounts
-                .iter()
-                .filter(|account| account.provider_id == *provider_id && account.enabled)
-            {
+            for account in provider_accounts.iter().filter(|account| {
+                account.provider_id == *provider_id && account.enabled && !account.matches_default
+            }) {
                 selected.push(account);
             }
         }
     } else {
-        for account in provider_accounts.iter().filter(|account| account.enabled) {
+        for account in provider_accounts
+            .iter()
+            .filter(|account| account.enabled && !account.matches_default)
+        {
             if plugin_by_id.contains_key(account.provider_id.as_str()) {
                 selected.push(account);
             }
@@ -576,11 +603,7 @@ async fn start_probe_batch(
                         );
                     }
                     Err(_) => {
-                        log::error!(
-                            "probe {} account {} panicked",
-                            provider_id,
-                            account_id
-                        );
+                        log::error!("probe {} account {} panicked", provider_id, account_id);
                     }
                 }
 
@@ -772,16 +795,20 @@ fn add_account(
     state: tauri::State<'_, Mutex<AppState>>,
     input: accounts::AddAccountInput,
 ) -> Result<accounts::ProviderAccount, String> {
-    let (plugins, app_data_dir) = {
+    let (plugins, app_data_dir, app_version) = {
         let locked = state.lock().map_err(|e| e.to_string())?;
-        (locked.plugins.clone(), locked.app_data_dir.clone())
+        (
+            locked.plugins.clone(),
+            locked.app_data_dir.clone(),
+            locked.app_version.clone(),
+        )
     };
     let plugin = plugins
         .iter()
         .find(|plugin| plugin.manifest.id == input.provider_id)
         .ok_or_else(|| "Provider not found.".to_string())?;
     let store = accounts::KeyringSecretStore;
-    accounts::add_account(plugin, &app_data_dir, &store, input)
+    accounts::add_account(plugin, &app_data_dir, &app_version, &store, input)
 }
 
 #[tauri::command]
@@ -799,16 +826,15 @@ fn update_account(
 }
 
 #[tauri::command]
-fn remove_account(
-    state: tauri::State<'_, Mutex<AppState>>,
-    id: String,
-) -> Result<(), String> {
+fn remove_account(state: tauri::State<'_, Mutex<AppState>>, id: String) -> Result<(), String> {
     let app_data_dir = {
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
     let store = accounts::KeyringSecretStore;
-    accounts::remove_account(&app_data_dir, &id, &store)
+    accounts::remove_account(&app_data_dir, &id, &store)?;
+    local_http_api::remove_account(&id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1126,10 +1152,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        DAILY_ACTIVE_TRACKED_DAY_KEY, MAX_CONCURRENT_PROBES, probe_worker_count,
-        seconds_until_next_utc_day, select_probe_jobs, should_track_daily_active,
+        DAILY_ACTIVE_TRACKED_DAY_KEY, MAX_CONCURRENT_PROBES, background_refresh_targets,
+        probe_worker_count, seconds_until_next_utc_day, select_probe_jobs,
+        should_track_daily_active, summarize_output,
     };
-    use crate::accounts::{AccountKind, ProviderAccount};
+    use crate::accounts::{AccountIdentity, AccountKind, ProviderAccount};
+    use crate::plugin_engine::runtime::{MetricLine, PluginOutput, ProgressFormat};
     use time::{Date, Month, PrimitiveDateTime, Time};
 
     fn test_loaded_plugin(id: &str) -> crate::plugin_engine::manifest::LoadedPlugin {
@@ -1168,6 +1196,7 @@ mod tests {
             enabled,
             identity: None,
             fixture: None,
+            matches_default: false,
         }
     }
 
@@ -1186,17 +1215,15 @@ mod tests {
         let all_ids: Vec<_> = all.iter().map(|(_, account)| account.id.as_str()).collect();
         assert_eq!(
             all_ids,
-            vec![
-                "claude",
-                "codex",
-                "claude:extra001",
-                "codex:extra001"
-            ]
+            vec!["claude", "codex", "claude:extra001", "codex:extra001"]
         );
 
-        let plugin_ids = vec!["codex".to_string(), "claude".to_string(), "codex".to_string()];
-        let by_plugin =
-            select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), None);
+        let plugin_ids = vec![
+            "codex".to_string(),
+            "claude".to_string(),
+            "codex".to_string(),
+        ];
+        let by_plugin = select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), None);
         let plugin_job_ids: Vec<_> = by_plugin
             .iter()
             .map(|(_, account)| account.id.as_str())
@@ -1213,8 +1240,12 @@ mod tests {
             "unknown:account".to_string(),
             "claude:extra001".to_string(),
         ];
-        let by_account =
-            select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), Some(&account_ids));
+        let by_account = select_probe_jobs(
+            &plugins,
+            &provider_accounts,
+            Some(&plugin_ids),
+            Some(&account_ids),
+        );
         let account_job_ids: Vec<_> = by_account
             .iter()
             .map(|(_, account)| account.id.as_str())
@@ -1277,5 +1308,111 @@ mod tests {
             probe_worker_count(MAX_CONCURRENT_PROBES + 1),
             MAX_CONCURRENT_PROBES
         );
+    }
+
+    #[test]
+    fn probe_job_selection_skips_accounts_matching_default() {
+        let plugins = vec![test_loaded_plugin("claude")];
+        let mut matching_vault =
+            test_provider_account("claude:match001", "claude", AccountKind::Vault, true);
+        matching_vault.matches_default = true;
+        matching_vault.identity = Some(AccountIdentity {
+            key: "shared-key".to_string(),
+            email: None,
+            organization: None,
+        });
+        let provider_accounts = vec![
+            test_provider_account("claude", "claude", AccountKind::Default, true),
+            matching_vault,
+            test_provider_account("claude:other001", "claude", AccountKind::Vault, true),
+        ];
+
+        let all = select_probe_jobs(&plugins, &provider_accounts, None, None);
+        let ids: Vec<_> = all.iter().map(|(_, account)| account.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude", "claude:other001"]);
+
+        let plugin_ids = vec!["claude".to_string()];
+        let by_plugin = select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), None);
+        let ids: Vec<_> = by_plugin
+            .iter()
+            .map(|(_, account)| account.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["claude", "claude:other001"]);
+
+        let account_ids = vec!["claude:match001".to_string(), "claude:other001".to_string()];
+        let by_account = select_probe_jobs(
+            &plugins,
+            &provider_accounts,
+            Some(&plugin_ids),
+            Some(&account_ids),
+        );
+        let ids: Vec<_> = by_account
+            .iter()
+            .map(|(_, account)| account.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["claude:other001"]);
+    }
+
+    fn test_output_with_label(account_id: Option<&str>, label: Option<&str>) -> PluginOutput {
+        PluginOutput {
+            provider_id: "claude".to_string(),
+            display_name: "Claude".to_string(),
+            plan: None,
+            lines: vec![MetricLine::Progress {
+                label: "Session".to_string(),
+                used: 22.0,
+                limit: 100.0,
+                format: ProgressFormat::Percent,
+                resets_at: None,
+                period_duration_ms: None,
+                color: None,
+            }],
+            icon_url: String::new(),
+            account_id: account_id.map(str::to_string),
+            account_label: label.map(str::to_string),
+            account_identity: None,
+        }
+    }
+
+    #[test]
+    fn tray_summary_includes_account_label_for_extra_accounts() {
+        assert_eq!(
+            summarize_output(&test_output_with_label(None, None)).as_deref(),
+            Some("Claude: Session 22%")
+        );
+        assert_eq!(
+            summarize_output(&test_output_with_label(
+                Some("claude:extra001"),
+                Some("Work")
+            ))
+            .as_deref(),
+            Some("Claude (Work): Session 22%")
+        );
+        // A label without an account id is not an extra account.
+        assert_eq!(
+            summarize_output(&test_output_with_label(None, Some("Work"))).as_deref(),
+            Some("Claude: Session 22%")
+        );
+    }
+
+    #[test]
+    fn background_refresh_skips_fixture_and_matching_accounts() {
+        let mut matching =
+            test_provider_account("claude:match001", "claude", AccountKind::Vault, true);
+        matching.matches_default = true;
+        let mut disabled =
+            test_provider_account("claude:disabled", "claude", AccountKind::Folder, false);
+        disabled.enabled = false;
+        let provider_accounts = vec![
+            test_provider_account("claude", "claude", AccountKind::Default, true),
+            test_provider_account("claude:fixture01", "claude", AccountKind::Fixture, true),
+            matching,
+            disabled,
+            test_provider_account("claude:folder01", "claude", AccountKind::Folder, true),
+            test_provider_account("codex", "codex", AccountKind::Default, true),
+        ];
+        let targets = background_refresh_targets(&provider_accounts, "claude");
+        let ids: Vec<_> = targets.iter().map(|account| account.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude", "claude:folder01"]);
     }
 }

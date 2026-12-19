@@ -24,6 +24,12 @@
   const ERR_USAGE_API_KEY = "Usage not available for API key."
   const ERR_USAGE_CONNECTION = "Usage request failed. Check your connection."
   const ERR_USAGE_AFTER_REFRESH = "Usage request failed after refresh. Try again."
+  const ERR_SWITCH_TO_REFRESH = "Switch to this login to refresh"
+  const ERR_SAVED_LOGIN_NOT_UPDATED = "Saved login could not be updated, save it again"
+  const ERR_VAULT_REFRESHED_ELSEWHERE =
+    "This saved login was refreshed elsewhere. Save current login again."
+  const ERR_INVALID_CREDENTIALS_TEXT =
+    "Paste the Codex auth.json contents (tokens.access_token is required)."
 
   function joinPath(base, leaf) {
     return base.replace(/[\\/]+$/, "") + "/" + leaf
@@ -115,6 +121,37 @@
     return trimmed ? trimmed : null
   }
 
+  function compactVaultAuth(auth) {
+    const tokens =
+      auth && auth.tokens && typeof auth.tokens === "object" ? auth.tokens : {}
+    const compactTokens = {}
+    const accessToken = readNonEmptyString(tokens.access_token)
+    if (accessToken) compactTokens.access_token = tokens.access_token
+    const refreshToken = readNonEmptyString(tokens.refresh_token)
+    if (refreshToken) compactTokens.refresh_token = tokens.refresh_token
+    const accountId = readNonEmptyString(tokens.account_id)
+    if (accountId) compactTokens.account_id = tokens.account_id
+    const compact = { tokens: compactTokens }
+    const lastRefresh =
+      auth && typeof auth.last_refresh === "string" && auth.last_refresh.trim()
+        ? auth.last_refresh
+        : null
+    if (lastRefresh) compact.last_refresh = lastRefresh
+    return compact
+  }
+
+  function storedAccountIdentity(identity) {
+    if (!identity || typeof identity !== "object") return null
+    const key = readNonEmptyString(identity.key)
+    if (!key) return null
+    const stored = { key: key }
+    const email = readNonEmptyString(identity.email)
+    if (email) stored.email = email
+    const organization = readNonEmptyString(identity.organization)
+    if (organization) stored.organization = organization
+    return stored
+  }
+
   function decodeIdTokenPayload(ctx, idToken) {
     if (typeof idToken !== "string" || !idToken) return null
     if (!ctx.jwt || typeof ctx.jwt.decodePayload !== "function") return null
@@ -126,7 +163,7 @@
     }
   }
 
-  function buildAccountIdentity(ctx, auth) {
+  function computeAccountIdentity(ctx, auth) {
     const tokens =
       auth && auth.tokens && typeof auth.tokens === "object" ? auth.tokens : {}
     const payload = decodeIdTokenPayload(ctx, tokens.id_token)
@@ -139,11 +176,14 @@
       ? readNonEmptyString(payload.org_name) || namedOrg
       : null
     const payloadAccountId = payload ? readNonEmptyString(payload.account_id) : null
-    const key =
-      readNonEmptyString(tokens.account_id) ||
-      sub ||
-      payloadAccountId ||
-      email
+    const accountId =
+      readNonEmptyString(tokens.account_id) || payloadAccountId
+
+    let key = null
+    if (sub && accountId) key = sub + ":" + accountId
+    else if (sub) key = sub
+    else if (accountId) key = accountId
+    else if (email) key = email
 
     if (!key && !email) return null
 
@@ -152,6 +192,17 @@
     if (email) identity.email = email
     if (organization) identity.organization = organization
     return identity
+  }
+
+  function buildAccountIdentity(ctx, auth) {
+    const tokens =
+      auth && auth.tokens && typeof auth.tokens === "object" ? auth.tokens : {}
+    if (ctx.account && ctx.account.kind === "vault") {
+      const stored = storedAccountIdentity(ctx.account.identity)
+      const payload = decodeIdTokenPayload(ctx, tokens.id_token)
+      if (stored && !payload) return stored
+    }
+    return computeAccountIdentity(ctx, auth)
   }
 
   function parseVaultAuth(ctx, credentialsText) {
@@ -169,6 +220,16 @@
 
   function hasAccessTokenAuth(auth) {
     return !!(auth && auth.tokens && auth.tokens.access_token)
+  }
+
+  function markPersistenceError(error) {
+    if (error && typeof error === "object") {
+      try {
+        error.__quackPersistence = true
+      } catch {}
+      return error
+    }
+    return typeof error === "string" ? error : String(error)
   }
 
   function isAuthFallbackError(e) {
@@ -216,7 +277,7 @@
         ctx.host.log.warn("vault secret write unsupported in this host")
         return false
       }
-      ctx.host.accounts.writeSecret(accountId, JSON.stringify(auth))
+      ctx.host.accounts.writeSecret(accountId, JSON.stringify(compactVaultAuth(auth)))
       return true
     }
 
@@ -322,8 +383,9 @@
     }
 
     ctx.host.log.info("attempting token refresh")
+    let resp = null
     try {
-      const resp = ctx.util.request({
+      resp = ctx.util.request({
         method: "POST",
         url: REFRESH_URL,
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -333,63 +395,97 @@
           "&refresh_token=" + encodeURIComponent(auth.tokens.refresh_token),
         timeoutMs: 15000,
       })
-
-      if (resp.status === 400 || resp.status === 401) {
-        let code = null
-        const body = ctx.util.tryParseJson(resp.bodyText)
-        if (body) {
-          code = body.error?.code || body.error || body.code
-        }
-        ctx.host.log.error("refresh failed: status=" + resp.status + " code=" + String(code))
-        if (code === "refresh_token_expired") {
-          throw ERR_SESSION_EXPIRED
-        }
-        if (code === "refresh_token_reused") {
-          throw ERR_TOKEN_CONFLICT
-        }
-        if (code === "refresh_token_invalidated") {
-          throw ERR_TOKEN_REVOKED
-        }
-        throw ERR_TOKEN_EXPIRED
-      }
-      if (resp.status < 200 || resp.status >= 300) {
-        ctx.host.log.warn("refresh returned unexpected status: " + resp.status)
-        return null
-      }
-
-      const body = ctx.util.tryParseJson(resp.bodyText)
-      if (!body) {
-        ctx.host.log.warn("refresh response not valid JSON")
-        return null
-      }
-      const newAccessToken = body.access_token
-      if (!newAccessToken) {
-        ctx.host.log.warn("refresh response missing access_token")
-        return null
-      }
-
-      auth.tokens.access_token = newAccessToken
-      if (body.refresh_token) auth.tokens.refresh_token = body.refresh_token
-      if (body.id_token) auth.tokens.id_token = body.id_token
-      auth.last_refresh = new Date().toISOString()
-
-      try {
-        const saved = saveAuth(ctx, authState)
-        if (saved) {
-          ctx.host.log.info("refresh succeeded, auth persisted to " + authState.source)
-        } else {
-          ctx.host.log.warn("refresh succeeded but auth persistence was not possible")
-        }
-      } catch (e) {
-        ctx.host.log.warn("refresh succeeded but failed to save auth: " + String(e))
-      }
-
-      return newAccessToken
     } catch (e) {
       if (typeof e === "string") throw e
       ctx.host.log.error("refresh exception: " + String(e))
       return null
     }
+
+    if (resp.status === 400 || resp.status === 401) {
+      let code = null
+      const body = ctx.util.tryParseJson(resp.bodyText)
+      if (body) {
+        code = body.error?.code || body.error || body.code
+      }
+      ctx.host.log.error("refresh failed: status=" + resp.status + " code=" + String(code))
+      if (code === "refresh_token_expired") {
+        throw ERR_SESSION_EXPIRED
+      }
+      if (code === "refresh_token_reused") {
+        if (authState.source === "vault") {
+          throw ERR_VAULT_REFRESHED_ELSEWHERE
+        }
+        throw ERR_TOKEN_CONFLICT
+      }
+      if (code === "refresh_token_invalidated") {
+        throw ERR_TOKEN_REVOKED
+      }
+      throw ERR_TOKEN_EXPIRED
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      ctx.host.log.warn("refresh returned unexpected status: " + resp.status)
+      return null
+    }
+
+    const body = ctx.util.tryParseJson(resp.bodyText)
+    if (!body) {
+      ctx.host.log.warn("refresh response not valid JSON")
+      return null
+    }
+    const newAccessToken = body.access_token
+    if (!newAccessToken) {
+      ctx.host.log.warn("refresh response missing access_token")
+      return null
+    }
+
+    const nextTokens = Object.assign({}, auth.tokens, {
+      access_token: newAccessToken,
+    })
+    if (body.refresh_token) nextTokens.refresh_token = body.refresh_token
+    if (body.id_token) nextTokens.id_token = body.id_token
+    const nextAuth = Object.assign({}, auth, {
+      tokens: nextTokens,
+      last_refresh: new Date().toISOString(),
+    })
+    const nextAuthState = Object.assign({}, authState, { auth: nextAuth })
+
+    if (authState.source === "vault") {
+      let persisted = false
+      let lastError = null
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          persisted = saveAuth(ctx, nextAuthState)
+          if (persisted) break
+          lastError = "vault secret write unsupported"
+        } catch (e) {
+          lastError = e
+        }
+      }
+      if (!persisted) {
+        ctx.host.log.error(
+          "refresh succeeded but saved login could not be updated: " + String(lastError)
+        )
+        throw ERR_SAVED_LOGIN_NOT_UPDATED
+      }
+    } else {
+      try {
+        const saved = saveAuth(ctx, nextAuthState)
+        if (!saved) {
+          ctx.host.log.warn("refresh succeeded but auth persistence was not possible")
+        }
+      } catch (e) {
+        ctx.host.log.warn("refresh succeeded but failed to save auth: " + String(e))
+        throw markPersistenceError(e)
+      }
+    }
+
+    auth.tokens.access_token = nextTokens.access_token
+    if (body.refresh_token) auth.tokens.refresh_token = nextTokens.refresh_token
+    if (body.id_token) auth.tokens.id_token = nextTokens.id_token
+    auth.last_refresh = nextAuth.last_refresh
+    ctx.host.log.info("refresh succeeded, auth persisted to " + authState.source)
+
+    return newAccessToken
   }
 
   function fetchUsage(ctx, accessToken, accountId) {
@@ -834,9 +930,15 @@
     }))
   }
 
-  function probeWithAuthState(ctx, initialAuthState) {
+  function probeWithAuthState(ctx, initialAuthState, options) {
+    const opts = options || {}
     let authState = initialAuthState
     let auth = authState.auth
+    const setAuthState = (next) => {
+      authState = next
+      if (opts.stateRef) opts.stateRef.current = authState
+    }
+    if (opts.stateRef) opts.stateRef.current = authState
 
     if (auth.tokens && auth.tokens.access_token) {
       const nowMs = Date.now()
@@ -845,10 +947,11 @@
       let proactiveRefreshAuthError = null
 
       if (needsRefresh(ctx, auth, nowMs)) {
+        if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
         ctx.host.log.info("token needs refresh")
         const reload = reloadAuthState(ctx, authState)
         if (reload.status === "error") throw reload.error
-        authState = reload.authState
+        setAuthState(reload.authState)
         auth = authState.auth
         accessToken = auth.tokens.access_token
         accountId = auth.tokens.account_id
@@ -886,10 +989,11 @@
             }
           },
           refresh: () => {
+            if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
             const reload = reloadAuthState(ctx, authState)
             if (reload.status === "error") throw reload.error
             if (reload.status === "changed") {
-              authState = reload.authState
+              setAuthState(reload.authState)
               auth = authState.auth
               accessToken = auth.tokens.access_token
               accountId = auth.tokens.account_id
@@ -906,11 +1010,13 @@
         })
       } catch (e) {
         if (typeof e === "string") throw e
+        if (e && typeof e === "object" && e.__quackPersistence) throw e
         ctx.host.log.error("usage request failed: " + String(e))
         throw ERR_USAGE_CONNECTION
       }
 
       if (didReloadAuth && ctx.util.isAuthStatus(resp.status)) {
+        if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
         ctx.host.log.info("reloaded auth returned 401, attempting refresh")
         didRefresh = true
         const refreshed = refreshToken(ctx, authState)
@@ -1142,6 +1248,57 @@
     throw ERR_NOT_LOGGED_IN
   }
 
+  function authsShareTokens(a, b) {
+    const tokensA = a && a.tokens && typeof a.tokens === "object" ? a.tokens : null
+    const tokensB = b && b.tokens && typeof b.tokens === "object" ? b.tokens : null
+    if (!tokensA || !tokensB) return false
+    if (
+      typeof tokensA.refresh_token === "string" &&
+      tokensA.refresh_token &&
+      tokensA.refresh_token === tokensB.refresh_token
+    ) {
+      return true
+    }
+    return !!(
+      typeof tokensA.access_token === "string" &&
+      tokensA.access_token &&
+      tokensA.access_token === tokensB.access_token &&
+      typeof tokensA.account_id === "string" &&
+      tokensA.account_id &&
+      tokensA.account_id === tokensB.account_id
+    )
+  }
+
+  function loadLiveDefaultAuthState(ctx) {
+    const fileAuth = loadFileAuthCandidates(ctx, resolveDefaultAuthPaths(ctx))
+    for (let i = 0; i < fileAuth.candidates.length; i++) {
+      if (hasAccessTokenAuth(fileAuth.candidates[i].auth)) {
+        return fileAuth.candidates[i]
+      }
+    }
+    const keychainAuth = loadAuthFromKeychain(ctx)
+    if (keychainAuth && hasAccessTokenAuth(keychainAuth.auth)) {
+      return keychainAuth
+    }
+    return null
+  }
+
+  function syncVaultCompact(ctx, account, auth) {
+    const accountId = account && account.id
+    if (!accountId) return false
+    if (!ctx.host.accounts || typeof ctx.host.accounts.writeSecret !== "function") {
+      ctx.host.log.warn("vault sync skipped: secret write unsupported in this host")
+      return false
+    }
+    try {
+      ctx.host.accounts.writeSecret(accountId, JSON.stringify(compactVaultAuth(auth)))
+      return true
+    } catch (e) {
+      ctx.host.log.warn("vault sync failed: " + String(e))
+      return false
+    }
+  }
+
   function probe(ctx) {
     const account = ctx.account
     const hasAccount = !!(account && typeof account === "object")
@@ -1151,6 +1308,28 @@
       if (!auth) {
         ctx.host.log.error("probe failed: vault credentials invalid")
         throw ERR_NOT_LOGGED_IN
+      }
+      const liveAuthState = loadLiveDefaultAuthState(ctx)
+      const matchesLive =
+        account.matchesDefault === true ||
+        (!!liveAuthState && authsShareTokens(auth, liveAuthState.auth))
+      if (matchesLive) {
+        if (!liveAuthState) {
+          return probeWithAuthState(
+            ctx,
+            { auth, authPath: null, source: "vault" },
+            { noRefresh: true }
+          )
+        }
+        const stateRef = { current: liveAuthState }
+        try {
+          return probeWithAuthState(ctx, liveAuthState, { stateRef })
+        } finally {
+          const liveAuth = stateRef.current && stateRef.current.auth
+          if (liveAuth && hasAccessTokenAuth(liveAuth)) {
+            syncVaultCompact(ctx, account, liveAuth)
+          }
+        }
       }
       return probeWithAuthState(ctx, { auth, authPath: null, source: "vault" })
     }
@@ -1252,21 +1431,53 @@
   function captureAccount(ctx) {
     const fileAuth = loadFileAuthCandidates(ctx, resolveDefaultAuthPaths(ctx))
     let auth = null
-    if (fileAuth.candidates.length > 0) {
-      auth = fileAuth.candidates[0].auth
-    } else {
+    for (let i = 0; i < fileAuth.candidates.length; i++) {
+      if (hasAccessTokenAuth(fileAuth.candidates[i].auth)) {
+        auth = fileAuth.candidates[i].auth
+        break
+      }
+    }
+    if (!auth) {
       const keychainAuth = loadAuthFromKeychain(ctx)
-      if (keychainAuth) auth = keychainAuth.auth
+      if (keychainAuth && hasAccessTokenAuth(keychainAuth.auth)) {
+        auth = keychainAuth.auth
+      }
     }
     if (!auth) {
       ctx.host.log.error("capture account failed: not logged in")
       throw ERR_NOT_LOGGED_IN
     }
-    const result = { credentials: JSON.stringify(auth) }
-    const identity = buildAccountIdentity(ctx, auth)
+    const identity = computeAccountIdentity(ctx, auth)
+    const result = { credentials: JSON.stringify(compactVaultAuth(auth)) }
     if (identity) result.account = identity
     return result
   }
 
-  globalThis.__openusage_plugin = { id: "codex", probe, discoverAccounts, captureAccount }
+  function validateCredentials(ctx, text) {
+    if (typeof text !== "string" || !text) {
+      throw ERR_INVALID_CREDENTIALS_TEXT
+    }
+    const auth = tryParseAuthJson(ctx, text)
+    const tokens =
+      auth && auth.tokens && typeof auth.tokens === "object" ? auth.tokens : null
+    if (!tokens || !readNonEmptyString(tokens.access_token)) {
+      throw ERR_INVALID_CREDENTIALS_TEXT
+    }
+    return true
+  }
+
+  function exportDefaultCredentials(ctx) {
+    const live = loadLiveDefaultAuthState(ctx)
+    if (!live || !hasAccessTokenAuth(live.auth)) return null
+    return { credentials: JSON.stringify(compactVaultAuth(live.auth)) }
+  }
+
+  globalThis.__openusage_plugin = {
+    id: "codex",
+    probe,
+    discoverAccounts,
+    captureAccount,
+    validateCredentials,
+    exportDefaultCredentials,
+  }
 })()

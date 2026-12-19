@@ -57,6 +57,14 @@ const workAccount: ProviderAccount = {
   enabled: true,
 }
 
+async function openAccountsPanel() {
+  const summary = screen.getByText("Accounts")
+  const details = summary.closest("details")
+  if (details && !details.open) {
+    await userEvent.click(summary)
+  }
+}
+
 describe("ProviderAccounts", () => {
   beforeEach(() => {
     registry = [defaultAccount, workAccount].map((account) => ({ ...account }))
@@ -70,11 +78,15 @@ describe("ProviderAccounts", () => {
         const input = args.input
         const id = `${input.providerId}:new${nextId++}`
         const kind = input.kind
+        const fixtureSuffix =
+          kind === "fixture"
+            ? /-(\d+)$/.exec(String(input.fixture))?.[1]
+            : undefined
         const displayLabel =
           input.label ??
           (kind === "fixture"
-            ? input.fixture.endsWith("-2")
-              ? "Test account 2"
+            ? fixtureSuffix && Number(fixtureSuffix) > 1
+              ? `Test account ${fixtureSuffix}`
               : "Test account"
             : kind === "vault"
               ? "Saved login"
@@ -136,6 +148,7 @@ describe("ProviderAccounts", () => {
     const startBatch = vi.fn().mockResolvedValue([])
     render(<Harness startBatch={startBatch} />)
 
+    expect(screen.getByText("Accounts").closest("details")).toHaveAttribute("open")
     expect(screen.getAllByText("Current login").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Work").length).toBeGreaterThan(0)
     expect(screen.getByText("Folder: C:\\Users\\me\\.claude-work")).toBeInTheDocument()
@@ -197,6 +210,11 @@ describe("ProviderAccounts", () => {
     await userEvent.type(textarea, '{{"token":"abc"}')
     await userEvent.click(screen.getByRole("button", { name: "Save credentials" }))
 
+    expect(textarea).toHaveAttribute("spellcheck", "false")
+    expect(textarea).toHaveAttribute("autocomplete", "off")
+    expect(textarea).toHaveAttribute("autocorrect", "off")
+    expect(textarea).toHaveAttribute("autocapitalize", "off")
+    expect(textarea).toHaveAttribute("data-gramm", "false")
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("add_account", {
         input: {
@@ -227,10 +245,11 @@ describe("ProviderAccounts", () => {
     await waitFor(() => expect(startBatch).toHaveBeenCalledWith(["claude"]))
   })
 
-  it("adds deterministic test accounts", async () => {
+  it("adds deterministic test accounts with unique fixture ids", async () => {
     registry = [{ ...defaultAccount }]
     const startBatch = vi.fn().mockResolvedValue([])
     render(<Harness startBatch={startBatch} />)
+    await openAccountsPanel()
 
     await userEvent.click(screen.getByRole("button", { name: "Add test account" }))
 
@@ -256,6 +275,29 @@ describe("ProviderAccounts", () => {
       })
     )
     expect(await screen.findByText("Test account 2")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Add test account" }))
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("add_account", {
+        input: {
+          providerId: "claude",
+          kind: "fixture",
+          fixture: "claude-test-3",
+        },
+      })
+    )
+    expect(await screen.findByText("Test account 3")).toBeInTheDocument()
+  })
+
+  it("starts collapsed when only the default account exists", async () => {
+    registry = [{ ...defaultAccount }]
+    const startBatch = vi.fn().mockResolvedValue([])
+    render(<Harness startBatch={startBatch} />)
+
+    const details = screen.getByText("Accounts").closest("details")
+    expect(details).not.toHaveAttribute("open")
+    await openAccountsPanel()
+    expect(details).toHaveAttribute("open")
   })
 
   it("renames an account", async () => {
@@ -310,13 +352,21 @@ describe("ProviderAccounts", () => {
     await waitFor(() => expect(startBatch).toHaveBeenCalledWith(["claude"]))
   })
 
-  it("removes an extra account without probing", async () => {
+  it("requires confirmation before removing an extra account", async () => {
     registry = [defaultAccount, workAccount].map((account) => ({ ...account }))
     const startBatch = vi.fn().mockResolvedValue([])
     render(<Harness startBatch={startBatch} />)
 
     await userEvent.click(screen.getByRole("button", { name: "Remove Work" }))
+    expect(
+      invokeMock,
+      "first click only opens confirmation"
+    ).not.toHaveBeenCalledWith("remove_account", { id: "claude:work" })
+    expect(screen.getByText("Remove account?")).toBeInTheDocument()
 
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm remove Work" })
+    )
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("remove_account", {
         id: "claude:work",
@@ -326,10 +376,94 @@ describe("ProviderAccounts", () => {
     expect(startBatch).not.toHaveBeenCalled()
   })
 
+  it("cancels a pending removal and labels vault removal", async () => {
+    registry = [
+      defaultAccount,
+      {
+        ...workAccount,
+        id: "claude:saved",
+        kind: "vault",
+        displayLabel: "Saved",
+        label: "Saved",
+        configDir: undefined,
+      },
+    ].map((account) => ({ ...account }))
+    const startBatch = vi.fn().mockResolvedValue([])
+    render(<Harness startBatch={startBatch} />)
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove Saved" }))
+    expect(screen.getByText("Remove saved login?")).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole("button", { name: "Cancel removing Saved" })
+    )
+
+    expect(screen.queryByText("Remove saved login?")).toBeNull()
+    expect(screen.getByRole("button", { name: "Remove Saved" })).toBeInTheDocument()
+    expect(invokeMock).not.toHaveBeenCalledWith("remove_account", {
+      id: "claude:saved",
+    })
+    expect(startBatch).not.toHaveBeenCalled()
+  })
+
+  it("shows matching-login hints while keeping the account manageable", () => {
+    registry = [
+      defaultAccount,
+      {
+        ...workAccount,
+        id: "claude:saved",
+        kind: "vault",
+        displayLabel: "Saved",
+        label: "Saved",
+        configDir: undefined,
+        matchesDefault: true,
+      },
+    ].map((account) => ({ ...account }))
+    const startBatch = vi.fn().mockResolvedValue([])
+    render(<Harness startBatch={startBatch} />)
+
+    expect(screen.getByText("Matches current login")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove Saved" })).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Enable Saved" })).toBeInTheDocument()
+  })
+
+  it("keeps the Test tag on fixture accounts after renaming", async () => {
+    registry = [
+      defaultAccount,
+      {
+        id: "claude:fixture",
+        providerId: "claude",
+        kind: "fixture",
+        displayLabel: "Test account 2",
+        enabled: true,
+        fixture: "claude-test-2",
+      },
+    ].map((account) => ({ ...account }))
+    const startBatch = vi.fn().mockResolvedValue([])
+    render(<Harness startBatch={startBatch} />)
+
+    const input = screen.getByLabelText("Account label for Test account 2")
+    const row = input.closest("li")!
+    expect(within(row).getByText("Test")).toBeInTheDocument()
+    await userEvent.clear(input)
+    await userEvent.type(input, "Team")
+    await userEvent.click(within(row).getByRole("button", { name: "Rename" }))
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_account", {
+        id: "claude:fixture",
+        label: "Team",
+        enabled: null,
+      })
+    )
+    const renamedRow = (await screen.findByText("Team")).closest("li")!
+    expect(within(renamedRow).getByText("Test")).toBeInTheDocument()
+  })
+
   it("shows discovered folder suggestions and adds one", async () => {
     registry = [{ ...defaultAccount }]
     const startBatch = vi.fn().mockResolvedValue([])
     render(<Harness startBatch={startBatch} />)
+    await openAccountsPanel()
 
     await userEvent.click(screen.getByRole("button", { name: "Scan for accounts" }))
 
@@ -373,6 +507,27 @@ describe("ProviderAccounts", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "That folder is already added."
     )
+    expect(startBatch).not.toHaveBeenCalled()
+  })
+
+  it("shows plugin validation errors for pasted credentials", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "add_account") {
+        throw "Invalid credentials: missing refresh token."
+      }
+      return null
+    })
+    const startBatch = vi.fn().mockResolvedValue([])
+    render(<Harness startBatch={startBatch} />)
+
+    const textarea = screen.getByLabelText("Credentials for Claude")
+    await userEvent.type(textarea, "not json")
+    await userEvent.click(screen.getByRole("button", { name: "Save credentials" }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid credentials: missing refresh token."
+    )
+    expect(textarea).toHaveValue("not json")
     expect(startBatch).not.toHaveBeenCalled()
   })
 })

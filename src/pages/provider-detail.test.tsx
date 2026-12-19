@@ -31,7 +31,7 @@ vi.mock("@/lib/gbp-rate", async (importOriginal) => {
 import { GBP_RATE_URL, useGbpRateStore } from "@/lib/gbp-rate"
 import { ProviderDetailPage, type ProviderDetailPageProps } from "@/pages/provider-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
-import type { MetricLine } from "@/lib/plugin-types"
+import type { MetricLine, ProviderAccountKind } from "@/lib/plugin-types"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const NOW = Date.now()
@@ -460,7 +460,9 @@ describe("ProviderDetailPage account tabs", () => {
   function accountRow(
     accountKey: string,
     label: string,
-    used: number
+    used: number,
+    kind?: ProviderAccountKind,
+    fixture?: string
   ): DisplayPluginState {
     const row = createPlugin({
       id: "claude",
@@ -483,9 +485,10 @@ describe("ProviderDetailPage account tabs", () => {
       account: {
         id: accountKey,
         providerId: "claude",
-        kind: accountKey === "claude" ? "default" : "folder",
+        kind: kind ?? (accountKey === "claude" ? "default" : "folder"),
         displayLabel: label,
         enabled: true,
+        fixture,
       },
       data: row.data
         ? {
@@ -519,10 +522,70 @@ describe("ProviderDetailPage account tabs", () => {
     expect(tabs.map((tab) => tab.textContent)).toEqual(["Current login", "Work"])
     expect(tabs[0]).toHaveAttribute("aria-selected", "false")
     expect(tabs[1]).toHaveAttribute("aria-selected", "true")
+    expect(tabs[0]).toHaveAttribute("title", "Current login")
+    expect(tabs[0]).toHaveAttribute("tabindex", "-1")
+    expect(tabs[1]).toHaveAttribute("tabindex", "0")
+    const panel = screen.getByRole("tabpanel")
+    expect(panel).toHaveAttribute("id", tabs[1]!.getAttribute("aria-controls"))
+    expect(panel).toHaveAttribute("aria-labelledby", tabs[1]!.id)
+    expect(panel).toHaveAttribute("tabindex", "0")
     expect(screen.getByText("20% left")).toBeInTheDocument()
 
     await userEvent.click(tabs[0]!)
     expect(onSelectAccount).toHaveBeenCalledWith("claude")
+  })
+
+  it("supports roving keyboard navigation and labels fixture tabs", async () => {
+    const onSelectAccount = vi.fn()
+    const defaultRow = accountRow("claude", "Current login", 40)
+    const workRow = accountRow("claude:work", "Work", 80)
+    const fixtureRow = accountRow(
+      "claude:fixture",
+      "Test account 2",
+      95,
+      "fixture",
+      "claude-test-2"
+    )
+
+    render(
+      <ProviderDetailPage
+        {...createProps({
+          plugin: workRow,
+          accounts: [defaultRow, workRow, fixtureRow],
+          onSelectAccount,
+        })}
+      />
+    )
+
+    const tabs = screen.getAllByRole("tab")
+    expect(within(tabs[2]!).getByText("Test")).toBeInTheDocument()
+    expect(tabs[2]).toHaveTextContent("Test account 2")
+    expect(tabs[2]).toHaveAttribute("title", "Test account 2")
+
+    tabs[1]!.focus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude")
+    expect(tabs[0]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{End}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:fixture")
+    expect(tabs[2]).toHaveFocus()
+
+    tabs[2]!.focus()
+    await userEvent.keyboard("{Home}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude")
+    expect(tabs[0]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{ArrowRight}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:work")
+    expect(tabs[1]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:fixture")
+    expect(tabs[2]).toHaveFocus()
   })
 
   it("does not render account tabs for a single account", () => {
@@ -533,5 +596,6 @@ describe("ProviderDetailPage account tabs", () => {
       />
     )
     expect(screen.queryByRole("tablist")).toBeNull()
+    expect(screen.queryByRole("tabpanel")).toBeNull()
   })
 })

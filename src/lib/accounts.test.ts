@@ -4,6 +4,7 @@ import {
   getDisplayPluginKey,
   getRowAccountLabel,
   isExtraAccount,
+  isFixtureAccount,
 } from "@/lib/accounts"
 import type { ProviderAccount } from "@/lib/plugin-types"
 
@@ -83,5 +84,28 @@ describe("accounts helpers", () => {
         account: { ...baseAccount, kind: "folder", id: "claude", configDir: "/x" },
       })
     ).toBe(true)
+  })
+
+  it("detects fixture accounts and fixture plugin rows by kind, not label", () => {
+    const fixture = {
+      ...baseAccount,
+      id: "claude:fixture",
+      kind: "fixture" as const,
+      displayLabel: "Renamed test row",
+      fixture: "claude-test-3",
+    }
+    expect(isFixtureAccount(fixture)).toBe(true)
+    expect(
+      isFixtureAccount({
+        meta: { id: "claude", name: "Claude" },
+        account: fixture,
+      })
+    ).toBe(true)
+    expect(
+      isFixtureAccount({
+        meta: { id: "claude", name: "Claude" },
+        account: { ...baseAccount, displayLabel: "Test account" },
+      })
+    ).toBe(false)
   })
 })

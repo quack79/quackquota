@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useId, useRef, useState } from "react"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { ExternalLink } from "lucide-react"
 import { BalanceConversionDetails, useBalanceConversion } from "@/components/balance-amount"
@@ -11,6 +11,7 @@ import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import {
   getDisplayPluginKey,
   getRowAccountLabel,
+  isFixtureAccount,
 } from "@/lib/accounts"
 import { formatBalance, type GbpQuote } from "@/lib/gbp-rate"
 import type { MetricLine } from "@/lib/plugin-types"
@@ -133,6 +134,47 @@ function ProviderDetailContentForProvider({
   } = useBalanceConversion()
   const [apiKeyOpen, setApiKeyOpen] = useState(false)
   const [apiKeyFocusRequest, setApiKeyFocusRequest] = useState(0)
+  const tabBaseId = useId()
+  const tabRefs = useRef(new Map<string, HTMLButtonElement | null>())
+  const tabAccounts = accounts && accounts.length > 1 ? accounts : []
+  const hasTabs = tabAccounts.length > 1
+  const activeAccountKey = getDisplayPluginKey(plugin)
+  const activeTabIndex = Math.max(
+    0,
+    tabAccounts.findIndex(
+      (account) => getDisplayPluginKey(account) === activeAccountKey
+    )
+  )
+  const activeTabId = hasTabs ? `${tabBaseId}-tab-${activeTabIndex}` : undefined
+  const tabPanelId = hasTabs ? `${tabBaseId}-panel` : undefined
+
+  const handleTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ) => {
+    if (tabAccounts.length === 0) return
+    let targetIndex: number
+    switch (event.key) {
+      case "ArrowLeft":
+        targetIndex = (index - 1 + tabAccounts.length) % tabAccounts.length
+        break
+      case "ArrowRight":
+        targetIndex = (index + 1) % tabAccounts.length
+        break
+      case "Home":
+        targetIndex = 0
+        break
+      case "End":
+        targetIndex = tabAccounts.length - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const targetKey = getDisplayPluginKey(tabAccounts[targetIndex]!)
+    onSelectAccount?.(targetKey)
+    tabRefs.current.get(targetKey)?.focus()
+  }
 
   const primary = getPrimaryProgressLine(plugin)
   const weekly = getWeeklyProgressLine(plugin)
@@ -189,35 +231,57 @@ function ProviderDetailContentForProvider({
 
   return (
     <div className="grid gap-3 px-4 py-3">
-      {accounts && accounts.length > 1 ? (
+      {hasTabs ? (
         <div
           role="tablist"
           aria-label={`${plugin.meta.name} accounts`}
           className="flex flex-wrap gap-1 rounded-[8px] bg-qq-surface p-1"
         >
-          {accounts.map((account) => {
+          {tabAccounts.map((account, index) => {
             const key = getDisplayPluginKey(account)
-            const active = key === getDisplayPluginKey(plugin)
+            const active = index === activeTabIndex
+            const label = getRowAccountLabel(account)
             return (
               <button
                 key={key}
+                ref={(node) => {
+                  if (node) tabRefs.current.set(key, node)
+                  else tabRefs.current.delete(key)
+                }}
+                id={`${tabBaseId}-tab-${index}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={tabPanelId}
+                tabIndex={active ? 0 : -1}
+                title={label}
                 onClick={() => onSelectAccount?.(key)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
                 className={cn(
-                  "min-h-7 min-w-0 flex-1 truncate rounded-[6px] px-2 py-1 text-[12px] font-[640] transition-colors",
+                  "inline-flex min-h-7 min-w-0 flex-1 items-center justify-center gap-1 truncate rounded-[6px] px-2 py-1 text-[12px] font-[640] transition-colors",
                   active
                     ? "bg-qq-base text-qq-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
                     : "text-qq-muted hover:bg-qq-lift hover:text-qq-ink"
                 )}
               >
-                {getRowAccountLabel(account)}
+                <span className="truncate">{label}</span>
+                {isFixtureAccount(account) ? (
+                  <span className="shrink-0 rounded-[4px] bg-qq-surface px-1 py-0.5 text-[9px] font-[650] text-qq-muted">
+                    Test
+                  </span>
+                ) : null}
               </button>
             )
           })}
         </div>
       ) : null}
+      <div
+        role={hasTabs ? "tabpanel" : undefined}
+        id={tabPanelId}
+        aria-labelledby={activeTabId}
+        tabIndex={hasTabs ? 0 : undefined}
+        className="grid gap-3 outline-none"
+      >
       <div>
         <ProviderErrorNote
           plugin={plugin}
@@ -365,6 +429,7 @@ function ProviderDetailContentForProvider({
           ))}
         </div>
       ) : null}
+      </div>
     </div>
   )
 }

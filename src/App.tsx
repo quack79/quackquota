@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import { useShallow } from "zustand/react/shallow"
 import { AppShell } from "@/components/app/app-shell"
 import { useAppPluginViews } from "@/hooks/app/use-app-plugin-views"
@@ -14,6 +15,7 @@ import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { useAccountActions } from "@/hooks/app/use-account-actions"
+import type { ProviderAccount } from "@/lib/plugin-types"
 
 const TRAY_PROBE_DEBOUNCE_MS = 500
 
@@ -89,6 +91,16 @@ function App() {
     scheduleProbeTrayUpdateRef.current()
   }, [])
 
+  const refreshAccountsAfterProbe = useCallback(() => {
+    invoke<ProviderAccount[]>("list_accounts")
+      .then((list) => {
+        if (Array.isArray(list)) setAccounts(list)
+      })
+      .catch((error) => {
+        console.error("Failed to refresh accounts after probe:", error)
+      })
+  }, [setAccounts])
+
   const {
     pluginStates,
     setLoadingForPlugins,
@@ -103,6 +115,7 @@ function App() {
     pluginSettings,
     autoUpdateInterval,
     onProbeResult: handleProbeResult,
+    onBatchComplete: refreshAccountsAfterProbe,
   })
 
   const { scheduleTrayIconUpdate, traySettingsPreview } = useTrayIcon({

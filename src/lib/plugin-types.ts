@@ -102,6 +102,7 @@ export type ProviderAccount = {
   enabled: boolean
   identity?: AccountIdentity
   fixture?: string
+  matchesDefault?: boolean
 }
 
 export type DiscoveredAccount = {
