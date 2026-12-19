@@ -3,14 +3,16 @@ use crate::plugin_engine::runtime::{self, MetricLine, PluginOutput, ProgressForm
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use uuid::Uuid;
 
 const ACCOUNTS_FILE_NAME: &str = "accounts.json";
 const ACCOUNTS_KEYRING_SERVICE: &str = "com.quack79.quackquota.accounts";
 const MAX_CREDENTIALS_BYTES: usize = 64 * 1024;
-const SPLIT_SECRET_PREFIX: &str = "quackquota-split-v1:";
+const SPLIT_SECRET_PREFIX_V1: &str = "quackquota-split-v1:";
+const SPLIT_SECRET_PREFIX_V2: &str = "quackquota-split-v2:";
 const MAX_CHUNK_UTF16_UNITS: usize = 1280;
+const MAX_SPLIT_CHUNKS: usize = 1024;
 const MAX_IDENTITY_CACHE_ENTRIES: usize = 256;
 
 // ---------------------------------------------------------------------------
@@ -92,6 +94,8 @@ pub struct AccountsFile {
     pub default_identities: HashMap<String, AccountIdentity>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub identity_cache: HashMap<String, AccountIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_cache_order: Vec<String>,
 }
 
 impl Default for AccountsFile {
@@ -101,6 +105,7 @@ impl Default for AccountsFile {
             accounts: Vec::new(),
             default_identities: HashMap::new(),
             identity_cache: HashMap::new(),
+            identity_cache_order: Vec::new(),
         }
     }
 }
@@ -181,13 +186,101 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, account_id: &str) -> Result<(), String>;
 }
 
-fn split_manifest_count(raw: &str) -> Option<usize> {
-    raw.strip_prefix(SPLIT_SECRET_PREFIX)
-        .and_then(|count| count.trim().parse::<usize>().ok())
+static SECRET_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn secret_lock_for(account_id: &str) -> Arc<Mutex<()>> {
+    let mut locks = SECRET_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    locks
+        .entry(account_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
 }
 
-fn chunk_entry_id(account_id: &str, index: usize) -> String {
-    format!("{}#{}", account_id, index)
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SplitManifest {
+    Legacy { count: usize },
+    Generated { generation: String, count: usize },
+}
+
+impl SplitManifest {
+    fn generation(&self) -> Option<&str> {
+        match self {
+            Self::Legacy { .. } => None,
+            Self::Generated { generation, .. } => Some(generation),
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self {
+            Self::Legacy { count } | Self::Generated { count, .. } => *count,
+        }
+    }
+}
+
+fn validate_split_chunk_count(count: usize) -> Result<(), String> {
+    if count == 0 || count > MAX_SPLIT_CHUNKS {
+        return Err("Stored account credentials are invalid.".to_string());
+    }
+    Ok(())
+}
+
+fn valid_split_generation(generation: &str) -> bool {
+    !generation.is_empty()
+        && generation.len() <= 64
+        && generation
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn parse_split_manifest(raw: &str) -> Result<Option<SplitManifest>, String> {
+    if let Some(rest) = raw.strip_prefix(SPLIT_SECRET_PREFIX_V1) {
+        let count = rest
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Stored account credentials are invalid.".to_string())?;
+        validate_split_chunk_count(count)?;
+        return Ok(Some(SplitManifest::Legacy { count }));
+    }
+    if let Some(rest) = raw.strip_prefix(SPLIT_SECRET_PREFIX_V2) {
+        let Some((generation, count)) = rest.split_once(':') else {
+            return Err("Stored account credentials are invalid.".to_string());
+        };
+        if !valid_split_generation(generation) || count.contains(':') {
+            return Err("Stored account credentials are invalid.".to_string());
+        }
+        let count = count
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Stored account credentials are invalid.".to_string())?;
+        validate_split_chunk_count(count)?;
+        return Ok(Some(SplitManifest::Generated {
+            generation: generation.to_string(),
+            count,
+        }));
+    }
+    Ok(None)
+}
+
+fn chunk_entry_id(account_id: &str, generation: Option<&str>, index: usize) -> String {
+    match generation {
+        Some(generation) => format!("{}#g{}#{}", account_id, generation, index),
+        None => format!("{}#{}", account_id, index),
+    }
+}
+
+fn delete_secret_chunks_best_effort(
+    store: &dyn SecretStore,
+    account_id: &str,
+    generation: Option<&str>,
+    count: usize,
+) {
+    for index in 0..count {
+        let entry_id = chunk_entry_id(account_id, generation, index);
+        if let Err(error) = store.delete(&entry_id) {
+            log::warn!("failed to delete secret chunk {entry_id}: {error}");
+        }
+    }
 }
 
 fn secret_utf16_units(secret: &str) -> usize {
@@ -223,33 +316,51 @@ pub(crate) fn store_secret(
     if secret.len() > MAX_CREDENTIALS_BYTES {
         return Err("Credentials are too large (maximum 64 KB).".to_string());
     }
-    let old_count = match store.get(account_id)? {
-        Some(raw) => split_manifest_count(&raw),
+    let lock = secret_lock_for(account_id);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let old_manifest = match store.get(account_id)? {
+        Some(raw) => parse_split_manifest(&raw).ok().flatten(),
         None => None,
     };
     if secret_utf16_units(secret) <= MAX_CHUNK_UTF16_UNITS {
         store.set(account_id, secret)?;
-        if let Some(old_count) = old_count {
-            for index in 0..old_count {
-                store.delete(&chunk_entry_id(account_id, index))?;
-            }
+        if let Some(old_manifest) = old_manifest {
+            delete_secret_chunks_best_effort(
+                store,
+                account_id,
+                old_manifest.generation(),
+                old_manifest.count(),
+            );
         }
         return Ok(());
     }
 
     let chunks = split_secret_chunks(secret);
-    for (index, chunk) in chunks.iter().enumerate() {
+    for chunk in &chunks {
         if secret_utf16_units(chunk) > MAX_CHUNK_UTF16_UNITS {
             return Err("Account credentials chunk is too large.".to_string());
         }
-        store.set(&chunk_entry_id(account_id, index), chunk)?;
     }
-    let manifest = format!("{}{}", SPLIT_SECRET_PREFIX, chunks.len());
-    store.set(account_id, &manifest)?;
-    if let Some(old_count) = old_count {
-        for index in chunks.len()..old_count {
-            store.delete(&chunk_entry_id(account_id, index))?;
+    let generation = Uuid::new_v4().simple().to_string();
+    for (index, chunk) in chunks.iter().enumerate() {
+        if let Err(error) = store.set(&chunk_entry_id(account_id, Some(&generation), index), chunk)
+        {
+            delete_secret_chunks_best_effort(store, account_id, Some(&generation), chunks.len());
+            return Err(error);
         }
+    }
+    let manifest = format!("{}{}:{}", SPLIT_SECRET_PREFIX_V2, generation, chunks.len());
+    if let Err(error) = store.set(account_id, &manifest) {
+        delete_secret_chunks_best_effort(store, account_id, Some(&generation), chunks.len());
+        return Err(error);
+    }
+    if let Some(old_manifest) = old_manifest {
+        delete_secret_chunks_best_effort(
+            store,
+            account_id,
+            old_manifest.generation(),
+            old_manifest.count(),
+        );
     }
     Ok(())
 }
@@ -258,19 +369,18 @@ pub(crate) fn load_secret(
     store: &dyn SecretStore,
     account_id: &str,
 ) -> Result<Option<String>, String> {
+    let lock = secret_lock_for(account_id);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     let Some(raw) = store.get(account_id)? else {
         return Ok(None);
     };
-    let Some(count) = split_manifest_count(&raw) else {
+    let Some(manifest) = parse_split_manifest(&raw)? else {
         return Ok(Some(raw));
     };
-    if count == 0 || count > 1024 {
-        return Err("Stored account credentials are invalid.".to_string());
-    }
     let mut joined = String::new();
-    for index in 0..count {
+    for index in 0..manifest.count() {
         let chunk = store
-            .get(&chunk_entry_id(account_id, index))?
+            .get(&chunk_entry_id(account_id, manifest.generation(), index))?
             .ok_or_else(|| "Stored account credentials are incomplete.".to_string())?;
         if secret_utf16_units(&chunk) > MAX_CHUNK_UTF16_UNITS {
             return Err("Stored account credentials are invalid.".to_string());
@@ -284,6 +394,8 @@ pub(crate) fn load_secret(
 }
 
 pub(crate) fn delete_secret(store: &dyn SecretStore, account_id: &str) -> Result<(), String> {
+    let lock = secret_lock_for(account_id);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     let manifest = match store.get(account_id) {
         Ok(value) => value,
         Err(error) => {
@@ -292,9 +404,12 @@ pub(crate) fn delete_secret(store: &dyn SecretStore, account_id: &str) -> Result
         }
     };
     let mut first_error = None;
-    if let Some(count) = manifest.as_deref().and_then(split_manifest_count) {
-        for index in 0..count {
-            if let Err(error) = store.delete(&chunk_entry_id(account_id, index))
+    if let Some(raw) = manifest.as_deref()
+        && let Ok(Some(manifest)) = parse_split_manifest(raw)
+    {
+        for index in 0..manifest.count() {
+            let entry_id = chunk_entry_id(account_id, manifest.generation(), index);
+            if let Err(error) = store.delete(&entry_id)
                 && first_error.is_none()
             {
                 first_error = Some(error);
@@ -738,14 +853,16 @@ fn default_config_dirs_with(
         .collect()
 }
 
-fn provider_default_config_dirs(provider_id: &str) -> Vec<String> {
+fn provider_default_config_dirs_with(
+    provider_id: &str,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let home = dirs::home_dir();
-    default_config_dirs_with(
-        provider_id,
-        home.as_deref(),
-        |name| std::env::var(name).ok(),
-        cfg!(windows),
-    )
+    default_config_dirs_with(provider_id, home.as_deref(), env_lookup, cfg!(windows))
+}
+
+fn provider_default_config_dirs(provider_id: &str) -> Vec<String> {
+    provider_default_config_dirs_with(provider_id, |name| std::env::var(name).ok())
 }
 
 fn is_default_config_dir(provider_id: &str, normalized: &str) -> bool {
@@ -786,6 +903,43 @@ fn validate_identity_cache_key(key: &str) -> Result<&str, String> {
 
 fn identity_cache_map_key(provider_id: &str, key: &str) -> String {
     format!("{}:{}", provider_id, key)
+}
+
+fn reconcile_identity_cache_order(file: &mut AccountsFile) -> bool {
+    let original = std::mem::take(&mut file.identity_cache_order);
+    let mut seen = HashSet::new();
+    let mut order = Vec::with_capacity(file.identity_cache.len());
+    for key in &original {
+        if file.identity_cache.contains_key(key) && seen.insert(key.as_str()) {
+            order.push(key.clone());
+        }
+    }
+    if order.len() < file.identity_cache.len() {
+        let mut missing: Vec<String> = file
+            .identity_cache
+            .keys()
+            .filter(|key| !seen.contains(key.as_str()))
+            .cloned()
+            .collect();
+        missing.sort();
+        order.extend(missing);
+    }
+    let changed = order != original;
+    file.identity_cache_order = order;
+    changed
+}
+
+fn touch_identity_cache_order(order: &mut Vec<String>, map_key: &str) -> bool {
+    if let Some(position) = order.iter().position(|key| key == map_key) {
+        if position + 1 == order.len() {
+            return false;
+        }
+        let key = order.remove(position);
+        order.push(key);
+        return true;
+    }
+    order.push(map_key.to_string());
+    true
 }
 
 fn new_account_id(provider_id: &str) -> String {
@@ -1022,6 +1176,17 @@ pub fn discover_accounts(
     app_data_dir: &Path,
     app_version: &str,
 ) -> Vec<DiscoveredAccount> {
+    discover_accounts_with_env(plugin, app_data_dir, app_version, |name| {
+        std::env::var(name).ok()
+    })
+}
+
+fn discover_accounts_with_env(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<DiscoveredAccount> {
     if !plugin.manifest.accounts {
         log::debug!(
             "[plugin:{}] discover_accounts skipped: manifest does not enable accounts",
@@ -1050,9 +1215,10 @@ pub fn discover_accounts(
         })
         .filter_map(|record| record.config_dir.as_deref().and_then(normalize_config_dir))
         .collect();
-    let default_dirs: HashSet<String> = provider_default_config_dirs(&plugin.manifest.id)
-        .into_iter()
-        .collect();
+    let default_dirs: HashSet<String> =
+        provider_default_config_dirs_with(&plugin.manifest.id, env_lookup)
+            .into_iter()
+            .collect();
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut discovered = Vec::new();
@@ -1154,11 +1320,18 @@ pub fn get_cached_identity(
     app_data_dir: &Path,
 ) -> Result<Option<AccountIdentity>, String> {
     let key = validate_identity_cache_key(key)?;
-    let file = load_accounts_file(app_data_dir);
-    Ok(file
-        .identity_cache
-        .get(&identity_cache_map_key(provider_id, key))
-        .cloned())
+    let _guard = io_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let mut file = load_accounts_file(app_data_dir);
+    let map_key = identity_cache_map_key(provider_id, key);
+    let Some(identity) = file.identity_cache.get(&map_key).cloned() else {
+        return Ok(None);
+    };
+    let mut order_changed = reconcile_identity_cache_order(&mut file);
+    order_changed |= touch_identity_cache_order(&mut file.identity_cache_order, &map_key);
+    if order_changed {
+        save_accounts_file(app_data_dir, &file)?;
+    }
+    Ok(Some(identity))
 }
 
 pub fn cache_identity(
@@ -1172,13 +1345,17 @@ pub fn cache_identity(
         .ok_or_else(|| "Identity key is required.".to_string())?;
     let _guard = io_lock().lock().unwrap_or_else(|p| p.into_inner());
     let mut file = load_accounts_file(app_data_dir);
+    reconcile_identity_cache_order(&mut file);
     let map_key = identity_cache_map_key(provider_id, &key);
-    if !file.identity_cache.contains_key(&map_key)
-        && file.identity_cache.len() >= MAX_IDENTITY_CACHE_ENTRIES
-    {
-        return Err("Identity cache is full.".to_string());
+    file.identity_cache.insert(map_key.clone(), identity);
+    touch_identity_cache_order(&mut file.identity_cache_order, &map_key);
+    while file.identity_cache.len() > MAX_IDENTITY_CACHE_ENTRIES {
+        let Some(oldest) = file.identity_cache_order.first().cloned() else {
+            break;
+        };
+        file.identity_cache_order.remove(0);
+        file.identity_cache.remove(&oldest);
     }
-    file.identity_cache.insert(map_key, identity);
     save_accounts_file(app_data_dir, &file)
 }
 
@@ -2297,7 +2474,6 @@ mod tests {
     #[test]
     fn discovery_filters_stored_folders_and_dedupes() {
         let dir = temp_dir("discover");
-        let store = MemorySecretStore::new();
         let plugin = test_plugin(
             "claude",
             "Claude",
@@ -2318,11 +2494,20 @@ mod tests {
             };
             "#,
         );
-        let mut stored_input = add_input("claude", "folder");
-        stored_input.config_dir = Some("/work/.claude".to_string());
-        add_account(&plugin, &dir, &store, stored_input).unwrap();
+        let mut stored = AccountsFile::default();
+        stored.accounts.push(StoredAccount {
+            id: "claude:stored".to_string(),
+            provider_id: "claude".to_string(),
+            kind: AccountKind::Folder,
+            config_dir: Some("/work/.claude".to_string()),
+            label: None,
+            enabled: true,
+            identity: None,
+            fixture: None,
+        });
+        save_accounts_file(&dir, &stored).unwrap();
 
-        let discovered = discover_accounts(&plugin, &dir, "0.0.0");
+        let discovered = discover_accounts_with_env(&plugin, &dir, "0.0.0", |_| None);
         assert_eq!(discovered.len(), 2);
         assert_eq!(discovered[0].config_dir, "~/.claude-other");
         assert_eq!(discovered[0].label.as_deref(), Some("Current"));
@@ -2871,13 +3056,16 @@ mod tests {
         );
         let chunk_count: usize = large_payload.chars().collect::<Vec<_>>().chunks(1280).len();
         assert!(chunk_count > 1);
-        assert_eq!(
-            store.get(&account.id).unwrap().as_deref(),
-            Some(format!("quackquota-split-v1:{}", chunk_count).as_str())
-        );
+        let manifest = store.get(&account.id).unwrap().expect("manifest");
+        assert!(manifest.starts_with("quackquota-split-v2:"));
+        let parsed = parse_split_manifest(&manifest)
+            .unwrap()
+            .expect("split manifest");
+        assert_eq!(parsed.count(), chunk_count);
+        let generation = parsed.generation().expect("v2 generation");
         for index in 0..chunk_count {
             let chunk = store
-                .get(&format!("{}#{}", account.id, index))
+                .get(&chunk_entry_id(&account.id, Some(generation), index))
                 .unwrap()
                 .expect("chunk exists");
             assert!(chunk.encode_utf16().count() <= 1280);
@@ -2913,6 +3101,531 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("legacy-direct-value")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v1_split_secrets_remain_readable_and_are_cleaned_up() {
+        let store = MemorySecretStore::new();
+        let account_id = "codex:legacy-split";
+        let chunks = ["a".repeat(1280), "b".repeat(700)];
+        store
+            .set(account_id, &format!("quackquota-split-v1:{}", chunks.len()))
+            .unwrap();
+        for (index, chunk) in chunks.iter().enumerate() {
+            store
+                .set(&format!("{}#{}", account_id, index), chunk)
+                .unwrap();
+        }
+        let expected = chunks.concat();
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+
+        store_secret(&store, account_id, "small").unwrap();
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some("small")
+        );
+        assert_eq!(store.get(account_id).unwrap().as_deref(), Some("small"));
+        assert!(!store.contains(&format!("{}#0", account_id)));
+        assert!(!store.contains(&format!("{}#1", account_id)));
+    }
+
+    #[test]
+    fn malformed_split_manifests_and_oversized_chunks_are_rejected() {
+        let store = MemorySecretStore::new();
+        let account_id = "codex:invalid-manifest";
+        for manifest in [
+            "quackquota-split-v2::1",
+            "quackquota-split-v2:bad gen:1",
+            "quackquota-split-v2:gen:0",
+            "quackquota-split-v2:gen:1025",
+            "quackquota-split-v2:gen:1:extra",
+        ] {
+            store.set(account_id, manifest).unwrap();
+            assert!(load_secret(&store, account_id).is_err(), "{manifest}");
+        }
+        store.set(account_id, "quackquota-split-v2:gen:1").unwrap();
+        store
+            .set(&format!("{}#ggen#0", account_id), &"a".repeat(1281))
+            .unwrap();
+        assert!(load_secret(&store, account_id).is_err());
+    }
+
+    type SetFailurePredicate = Box<dyn Fn(&str) -> bool + Send>;
+
+    struct FailingSecretStore {
+        values: Mutex<HashMap<String, String>>,
+        fail_set: Mutex<Option<SetFailurePredicate>>,
+    }
+
+    impl FailingSecretStore {
+        fn new() -> Self {
+            Self {
+                values: Mutex::new(HashMap::new()),
+                fail_set: Mutex::new(None),
+            }
+        }
+
+        fn fail_set_when(&self, predicate: impl Fn(&str) -> bool + Send + 'static) {
+            *self.fail_set.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(predicate));
+        }
+
+        fn clear_failure(&self) {
+            *self.fail_set.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+
+        fn keys(&self) -> Vec<String> {
+            let mut keys: Vec<String> = self
+                .values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        }
+    }
+
+    impl SecretStore for FailingSecretStore {
+        fn set(&self, account_id: &str, secret: &str) -> Result<(), String> {
+            let should_fail = self
+                .fail_set
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .is_some_and(|predicate| predicate(account_id));
+            if should_fail {
+                return Err("injected set failure".to_string());
+            }
+            self.values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(account_id.to_string(), secret.to_string());
+            Ok(())
+        }
+
+        fn get(&self, account_id: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(account_id)
+                .cloned())
+        }
+
+        fn delete(&self, account_id: &str) -> Result<(), String> {
+            self.values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(account_id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn split_secret_replacement_is_atomic_on_chunk_and_manifest_failure() {
+        let store = FailingSecretStore::new();
+        let account_id = "codex:atomic-split";
+        let old_secret = format!("old-{}", "a".repeat(3000));
+        let new_secret = format!("new-{}", "b".repeat(3500));
+        store_secret(&store, account_id, &old_secret).unwrap();
+        let old_manifest = store.get(account_id).unwrap().unwrap();
+        assert!(old_manifest.starts_with("quackquota-split-v2:"));
+        let old_keys = store.keys();
+        assert!(old_keys.len() > 2);
+
+        store.fail_set_when(|key| key.ends_with("#1"));
+        let error = store_secret(&store, account_id, &new_secret).unwrap_err();
+        assert!(error.contains("injected set failure"));
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some(old_secret.as_str())
+        );
+        assert_eq!(
+            store.get(account_id).unwrap().as_deref(),
+            Some(old_manifest.as_str())
+        );
+        assert_eq!(store.keys(), old_keys);
+
+        store.fail_set_when(move |key| key == account_id);
+        let error = store_secret(&store, account_id, &new_secret).unwrap_err();
+        assert!(error.contains("injected set failure"));
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some(old_secret.as_str())
+        );
+        assert_eq!(store.keys(), old_keys);
+
+        store.clear_failure();
+        store_secret(&store, account_id, &new_secret).unwrap();
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some(new_secret.as_str())
+        );
+        let new_manifest = store.get(account_id).unwrap().unwrap();
+        let parsed = parse_split_manifest(&new_manifest)
+            .unwrap()
+            .expect("new split manifest");
+        let mut expected_keys = vec![account_id.to_string()];
+        for index in 0..parsed.count() {
+            expected_keys.push(chunk_entry_id(account_id, parsed.generation(), index));
+        }
+        expected_keys.sort();
+        assert_eq!(store.keys(), expected_keys);
+        for old_key in &old_keys {
+            if old_key != account_id {
+                assert!(
+                    !expected_keys.contains(old_key),
+                    "stale old chunk {old_key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_secret_replacement_failure_preserves_split_secret() {
+        let store = FailingSecretStore::new();
+        let account_id = "codex:atomic-small";
+        let old_secret = format!("old-{}", "a".repeat(3000));
+        store_secret(&store, account_id, &old_secret).unwrap();
+        let old_keys = store.keys();
+
+        store.fail_set_when(move |key| key == account_id);
+        let error = store_secret(&store, account_id, "small-secret").unwrap_err();
+        assert!(error.contains("injected set failure"));
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some(old_secret.as_str())
+        );
+        assert_eq!(store.keys(), old_keys);
+
+        store.clear_failure();
+        store_secret(&store, account_id, "small-secret").unwrap();
+        assert_eq!(
+            load_secret(&store, account_id).unwrap().as_deref(),
+            Some("small-secret")
+        );
+        assert_eq!(store.keys(), vec![account_id.to_string()]);
+    }
+
+    struct BlockingSecretStore {
+        values: Mutex<HashMap<String, String>>,
+        active: std::sync::atomic::AtomicUsize,
+        max_active: std::sync::atomic::AtomicUsize,
+        first_set_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<bool>,
+        release_cv: std::sync::Condvar,
+    }
+
+    impl BlockingSecretStore {
+        fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            (
+                Self {
+                    values: Mutex::new(HashMap::new()),
+                    active: std::sync::atomic::AtomicUsize::new(0),
+                    max_active: std::sync::atomic::AtomicUsize::new(0),
+                    first_set_started: Mutex::new(Some(started_tx)),
+                    release: Mutex::new(false),
+                    release_cv: std::sync::Condvar::new(),
+                },
+                started_rx,
+            )
+        }
+
+        fn enter(&self) {
+            let active = self
+                .active
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.max_active
+                .fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn leave(&self) {
+            self.active
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn release(&self) {
+            *self.release.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.release_cv.notify_all();
+        }
+
+        fn keys(&self) -> Vec<String> {
+            let mut keys: Vec<String> = self
+                .values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        }
+    }
+
+    impl SecretStore for BlockingSecretStore {
+        fn set(&self, account_id: &str, secret: &str) -> Result<(), String> {
+            self.enter();
+            let started = self
+                .first_set_started
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(started) = started {
+                let _ = started.send(());
+                let mut release = self.release.lock().unwrap_or_else(|p| p.into_inner());
+                while !*release {
+                    release = self
+                        .release_cv
+                        .wait(release)
+                        .unwrap_or_else(|p| p.into_inner());
+                }
+            }
+            self.values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(account_id.to_string(), secret.to_string());
+            self.leave();
+            Ok(())
+        }
+
+        fn get(&self, account_id: &str) -> Result<Option<String>, String> {
+            self.enter();
+            let value = self
+                .values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(account_id)
+                .cloned();
+            self.leave();
+            Ok(value)
+        }
+
+        fn delete(&self, account_id: &str) -> Result<(), String> {
+            self.enter();
+            self.values
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(account_id);
+            self.leave();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn concurrent_secret_writes_serialize_per_account() {
+        let account_id = format!("codex:concurrent-{}", Uuid::new_v4().simple());
+        let secret_a = format!("alpha-{}", "a".repeat(3000));
+        let secret_b = format!("beta-{}", "b".repeat(3200));
+        let (store, started_rx) = BlockingSecretStore::new();
+        let store = std::sync::Arc::new(store);
+
+        let store_a = std::sync::Arc::clone(&store);
+        let account_a = account_id.clone();
+        let secret_a_thread = secret_a.clone();
+        let writer_a =
+            std::thread::spawn(move || store_secret(&*store_a, &account_a, &secret_a_thread));
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("first write reached store while holding account lock");
+        assert!(
+            secret_lock_for(&account_id).try_lock().is_err(),
+            "secret write must hold the per-account lock across store operations"
+        );
+
+        let store_b = std::sync::Arc::clone(&store);
+        let account_b = account_id.clone();
+        let secret_b_thread = secret_b.clone();
+        let writer_b =
+            std::thread::spawn(move || store_secret(&*store_b, &account_b, &secret_b_thread));
+
+        store.release();
+        writer_a.join().expect("writer a").unwrap();
+        writer_b.join().expect("writer b").unwrap();
+        assert_eq!(
+            store.max_active.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "concurrent store calls overlapped"
+        );
+        assert_eq!(
+            load_secret(&*store, &account_id).unwrap().as_deref(),
+            Some(secret_b.as_str())
+        );
+        let manifest = store.get(&account_id).unwrap().unwrap();
+        let parsed = parse_split_manifest(&manifest)
+            .unwrap()
+            .expect("split manifest");
+        let mut expected_keys = vec![account_id.clone()];
+        for index in 0..parsed.count() {
+            expected_keys.push(chunk_entry_id(&account_id, parsed.generation(), index));
+        }
+        expected_keys.sort();
+        assert_eq!(store.keys(), expected_keys);
+    }
+
+    #[test]
+    fn identity_cache_evicts_least_recently_used_and_respects_cap() {
+        let dir = temp_dir("identity-lru");
+        let mut file = AccountsFile::default();
+        for index in 0..MAX_IDENTITY_CACHE_ENTRIES {
+            let map_key = format!("claude:key-{}", index);
+            file.identity_cache.insert(
+                map_key.clone(),
+                AccountIdentity {
+                    key: format!("identity-{}", index),
+                    email: None,
+                    organization: None,
+                },
+            );
+            file.identity_cache_order.push(map_key);
+        }
+        save_accounts_file(&dir, &file).unwrap();
+
+        let touched = get_cached_identity("claude", "key-0", &dir)
+            .unwrap()
+            .expect("cached identity");
+        assert_eq!(touched.key, "identity-0");
+        let after_touch = load_accounts_file(&dir);
+        assert_eq!(
+            after_touch.identity_cache_order.first().map(String::as_str),
+            Some("claude:key-1")
+        );
+        assert_eq!(
+            after_touch.identity_cache_order.last().map(String::as_str),
+            Some("claude:key-0")
+        );
+
+        cache_identity(
+            "claude",
+            "key-new",
+            AccountIdentity {
+                key: "identity-new".to_string(),
+                email: None,
+                organization: None,
+            },
+            &dir,
+        )
+        .unwrap();
+        let after_insert = load_accounts_file(&dir);
+        assert_eq!(
+            after_insert.identity_cache.len(),
+            MAX_IDENTITY_CACHE_ENTRIES
+        );
+        assert_eq!(
+            after_insert.identity_cache_order.len(),
+            MAX_IDENTITY_CACHE_ENTRIES
+        );
+        assert!(!after_insert.identity_cache.contains_key("claude:key-1"));
+        assert!(after_insert.identity_cache.contains_key("claude:key-0"));
+        assert_eq!(
+            after_insert
+                .identity_cache
+                .get("claude:key-new")
+                .map(|identity| identity.key.as_str()),
+            Some("identity-new")
+        );
+        assert_eq!(
+            after_insert.identity_cache_order.last().map(String::as_str),
+            Some("claude:key-new")
+        );
+        assert!(
+            after_insert
+                .identity_cache_order
+                .iter()
+                .all(|key| after_insert.identity_cache.contains_key(key))
+        );
+
+        cache_identity(
+            "claude",
+            "key-2",
+            AccountIdentity {
+                key: "identity-2-updated".to_string(),
+                email: Some("updated@example.com".to_string()),
+                organization: None,
+            },
+            &dir,
+        )
+        .unwrap();
+        let after_update = load_accounts_file(&dir);
+        assert_eq!(
+            after_update.identity_cache.len(),
+            MAX_IDENTITY_CACHE_ENTRIES
+        );
+        assert!(after_update.identity_cache.contains_key("claude:key-0"));
+        assert_eq!(
+            after_update
+                .identity_cache
+                .get("claude:key-2")
+                .map(|identity| identity.key.as_str()),
+            Some("identity-2-updated")
+        );
+        assert_eq!(
+            after_update.identity_cache_order.last().map(String::as_str),
+            Some("claude:key-2")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_identity_cache_without_order_rebuilds_and_persists() {
+        let dir = temp_dir("identity-legacy");
+        let legacy = r#"{
+            "version": 1,
+            "accounts": [],
+            "defaultIdentities": {},
+            "identityCache": {
+                "claude:legacy-b": { "key": "identity-b", "email": "b@example.com" },
+                "claude:legacy-a": { "key": "identity-a", "email": "a@example.com" }
+            }
+        }"#;
+        std::fs::write(dir.join("accounts.json"), legacy).unwrap();
+
+        let hit = get_cached_identity("claude", "legacy-a", &dir)
+            .unwrap()
+            .expect("legacy identity hit");
+        assert_eq!(hit.key, "identity-a");
+        let saved = load_accounts_file(&dir);
+        assert_eq!(
+            saved.identity_cache_order,
+            vec!["claude:legacy-b".to_string(), "claude:legacy-a".to_string()]
+        );
+        assert_eq!(saved.identity_cache.len(), 2);
+
+        assert!(
+            get_cached_identity("claude", "legacy-missing", &dir)
+                .unwrap()
+                .is_none()
+        );
+        cache_identity(
+            "claude",
+            "legacy-c",
+            AccountIdentity {
+                key: "identity-c".to_string(),
+                email: None,
+                organization: None,
+            },
+            &dir,
+        )
+        .unwrap();
+        let after = load_accounts_file(&dir);
+        assert_eq!(after.identity_cache.len(), 3);
+        assert_eq!(
+            after.identity_cache_order.last().map(String::as_str),
+            Some("claude:legacy-c")
+        );
+        assert_eq!(
+            after
+                .identity_cache
+                .get("claude:legacy-a")
+                .map(|identity| identity.key.as_str()),
+            Some("identity-a")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

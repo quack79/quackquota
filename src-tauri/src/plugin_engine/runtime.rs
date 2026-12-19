@@ -17,7 +17,8 @@ const PROBE_TIMEOUT_SECS: u64 = 30;
 /// so serializing per provider here prevents two concurrent probes of the SAME
 /// provider from each POSTing the same single-use OAuth refresh token (rotating
 /// providers like Codex reject the second as reused) or racing the auth-file
-/// write-back. Keyed per id so different providers still probe in parallel.
+/// write-back. Keys are scoped so different providers still probe in parallel,
+/// while default and vault probes for a provider share one lock.
 fn probe_lock_for(id: &str) -> Arc<Mutex<()>> {
     static PROBE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let map = PROBE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -103,13 +104,15 @@ fn probe_lock_key(plugin_id: &str, account: Option<&ProbeAccount>) -> String {
         return format!("default:{}", plugin_id);
     };
     match account.kind {
-        AccountKind::Default => format!("default:{}", account.provider_id),
+        // Vault probes can sync matching vault accounts from the live default
+        // credentials, so they must not race a default probe for the provider.
+        AccountKind::Default | AccountKind::Vault => format!("default:{}", account.provider_id),
         AccountKind::Folder => account
             .config_dir
             .as_deref()
             .and_then(crate::accounts::normalize_config_dir)
             .unwrap_or_else(|| account.id.clone()),
-        AccountKind::Vault | AccountKind::Fixture => account.id.clone(),
+        AccountKind::Fixture => account.id.clone(),
     }
 }
 
@@ -127,8 +130,10 @@ pub fn run_probe(plugin: &LoadedPlugin, app_data_dir: &Path, app_version: &str) 
     )
 }
 
-/// Extra-account probe entry point. Serialized per account id (which is also
-/// the cache key) so two workers can't race the same account's auth files.
+/// Extra-account probe entry point. Serialized by account scope so two workers
+/// can't race the same account's auth files: folder probes by normalized config
+/// dir, fixture probes by account id, and vault probes on the provider default
+/// lock because they may also refresh live default credentials.
 pub fn run_probe_for_account(
     plugin: &LoadedPlugin,
     app_data_dir: &Path,
@@ -1390,6 +1395,42 @@ mod tests {
             identity: None,
             matches_default: false,
         }
+    }
+
+    #[test]
+    fn probe_lock_key_shares_default_lock_with_vault_and_separates_folder() {
+        let default_account = test_probe_account(
+            "test",
+            crate::accounts::AccountKind::Default,
+            "Current login",
+        );
+        let vault = test_probe_account(
+            "test:abcd1234",
+            crate::accounts::AccountKind::Vault,
+            "Vault",
+        );
+        let folder = test_probe_account(
+            "test:folder1234",
+            crate::accounts::AccountKind::Folder,
+            "Folder",
+        );
+        let fixture = test_probe_account(
+            "test:fixture1234",
+            crate::accounts::AccountKind::Fixture,
+            "Fixture",
+        );
+
+        let default_key = probe_lock_key("test", None);
+        assert_eq!(default_key, "default:test");
+        assert_eq!(probe_lock_key("test", Some(&default_account)), default_key);
+        assert_eq!(probe_lock_key("test", Some(&vault)), default_key);
+        let folder_key = probe_lock_key("test", Some(&folder));
+        assert_ne!(folder_key, default_key);
+        assert_eq!(
+            folder_key,
+            crate::accounts::normalize_config_dir("~/.test-work").expect("normalized folder")
+        );
+        assert_eq!(probe_lock_key("test", Some(&fixture)), "test:fixture1234");
     }
 
     #[test]
