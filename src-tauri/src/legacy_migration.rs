@@ -14,7 +14,8 @@
 //! opened. Only after the copy finishes is the completion marker written so the
 //! copy never runs again.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,8 @@ const LEGACY_IDENTIFIERS: [&str; 2] = [LEGACY_QUOTAQUACK_IDENTIFIER, LEGACY_OPEN
 pub const MARKER_FILE_NAME: &str = ".migrated-from-legacy";
 /// Present while a migration is copying files; holds the source directory.
 pub const IN_PROGRESS_FILE_NAME: &str = ".migrating-from-legacy";
+/// Present until the one-time QuotaQuack start-on-login handoff is finished.
+pub const AUTOSTART_HANDOFF_FILE_NAME: &str = ".autostart-handoff-pending";
 /// The settings store file (tauri-plugin-store, relative to app data).
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
@@ -53,13 +56,33 @@ pub fn legacy_dir_for(new_dir: &Path) -> Option<PathBuf> {
         .find(|dir| dir.is_dir() && dir_has_usable_data(dir))
 }
 
-/// Whether `dir` contains at least one non-empty regular file (recursively).
+/// Whether `name` is one of the migration bookkeeping files (or a staging
+/// temp file). Such files are not user data and must not make a legacy folder
+/// look populated or be copied into the new folder.
+fn is_migration_metadata_file(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    matches!(
+        name,
+        ".migrated-from-openusage"
+            | MARKER_FILE_NAME
+            | IN_PROGRESS_FILE_NAME
+            | AUTOSTART_HANDOFF_FILE_NAME
+    ) || name.ends_with(".quackquota-migrating")
+}
+
+/// Whether `dir` contains at least one non-empty regular file (recursively),
+/// ignoring migration bookkeeping files.
 /// An empty legacy folder must not mask a populated older fallback folder.
 fn dir_has_usable_data(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
+        if is_migration_metadata_file(&entry.file_name()) {
+            continue;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -114,12 +137,40 @@ pub fn migrate_app_data(new_dir: &Path) -> io::Result<MigrationOutcome> {
 
     fs::create_dir_all(new_dir)?;
     let files = copy_dir_missing_only(&legacy_dir, new_dir)?;
+    prepare_autostart_handoff(new_dir, &legacy_dir)?;
     write_completion_marker(&marker, &legacy_dir)?;
     let _ = fs::remove_file(&progress);
     Ok(MigrationOutcome::Migrated {
         from: legacy_dir,
         files,
     })
+}
+
+/// QuotaQuack's start-on-login setting needs a one-time Windows handoff to
+/// QuackQuota's own Run entry. Record that handoff only when the migrated
+/// source was QuotaQuack and its settings enabled start on login.
+fn prepare_autostart_handoff(new_dir: &Path, legacy_dir: &Path) -> io::Result<()> {
+    let handoff = new_dir.join(AUTOSTART_HANDOFF_FILE_NAME);
+    let from_quotaquack = legacy_dir.file_name() == Some(OsStr::new(LEGACY_QUOTAQUACK_IDENTIFIER));
+    if from_quotaquack && settings_start_on_login(new_dir) {
+        fs::write(&handoff, LEGACY_QUOTAQUACK_IDENTIFIER.as_bytes())
+    } else if handoff.exists() {
+        fs::remove_file(&handoff)
+    } else {
+        Ok(())
+    }
+}
+
+fn settings_start_on_login(new_dir: &Path) -> bool {
+    fs::read_to_string(new_dir.join(SETTINGS_FILE_NAME))
+        .ok()
+        .and_then(|contents| serde_json::from_str::<serde_json::Value>(&contents).ok())
+        .and_then(|settings| {
+            settings
+                .get("startOnLogin")
+                .and_then(|value| value.as_bool())
+        })
+        == Some(true)
 }
 
 fn write_completion_marker(marker: &Path, legacy_dir: &Path) -> io::Result<()> {
@@ -140,6 +191,9 @@ fn copy_dir_missing_only(src: &Path, dst: &Path) -> io::Result<usize> {
     let mut copied = 0;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        if is_migration_metadata_file(&entry.file_name()) {
+            continue;
+        }
         let file_type = entry.file_type()?;
         let target = dst.join(entry.file_name());
         if file_type.is_dir() {
@@ -184,224 +238,43 @@ fn copy_file_missing_only(src: &Path, dst: &Path) -> io::Result<bool> {
             Ok(false)
         }
         Err(_) => {
-            // Hard links can be unavailable on some filesystems. Windows
-            // rename also refuses to replace; elsewhere the existence check
-            // above keeps an existing destination intact.
-            if dst.exists() {
-                let _ = fs::remove_file(&temp);
-                return Ok(false);
-            }
-            let result = fs::rename(&temp, dst);
-            if result.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            result.map(|()| true)
+            // Hard links can be unavailable on some filesystems. Create the
+            // destination exclusively so an existing file is never replaced.
+            publish_without_replacing(&temp, dst)
         }
     }
 }
 
-/// Parses the data column for `value_name` from `reg query` stdout. Matches
-/// only lines whose first token is the value name, so text elsewhere in the
-/// output (such as the value name itself) cannot satisfy executable checks.
-#[cfg(any(target_os = "windows", test))]
-fn parse_run_value_data(query_output: &str, value_name: &str) -> Option<String> {
-    for line in query_output.lines() {
-        let trimmed = line.trim();
-        let mut fields = trimmed.splitn(2, char::is_whitespace);
-        let name = fields.next()?;
-        if !name.eq_ignore_ascii_case(value_name) {
-            continue;
+/// Publishes `temp` as `dst` without replacing an existing destination.
+/// Returns `Ok(false)` when `dst` already exists; on any error removes the
+/// temporary file and any partially published destination.
+fn publish_without_replacing(temp: &Path, dst: &Path) -> io::Result<bool> {
+    let mut destination = match OpenOptions::new().write(true).create_new(true).open(dst) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(temp);
+            return Ok(false);
         }
-        let rest = fields.next()?.trim_start();
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let kind = parts.next()?;
-        if !kind.eq_ignore_ascii_case("REG_SZ") && !kind.eq_ignore_ascii_case("REG_EXPAND_SZ") {
-            continue;
-        }
-        let data = parts.next()?.trim();
-        if !data.is_empty() {
-            return Some(data.to_string());
-        }
-    }
-    None
-}
-
-/// Extracts the executable basename from a Windows `Run` command line.
-#[cfg(any(target_os = "windows", test))]
-fn command_executable_basename(command: &str) -> Option<String> {
-    let command = command.trim();
-    if command.is_empty() {
-        return None;
-    }
-    let executable = if let Some(rest) = command.strip_prefix('"') {
-        rest.split('"').next()?
-    } else {
-        let lower = command.to_ascii_lowercase();
-        let mut search_from = 0;
-        let mut end = None;
-        while let Some(relative) = lower[search_from..].find(".exe") {
-            let candidate_end = search_from + relative + 4;
-            let next = lower[candidate_end..].chars().next();
-            if next.is_none_or(char::is_whitespace) {
-                end = Some(candidate_end);
-                break;
-            }
-            search_from = candidate_end;
-        }
-        match end {
-            Some(end) => command[..end].trim(),
-            None => command.split_whitespace().next()?,
+        Err(error) => {
+            let _ = fs::remove_file(temp);
+            return Err(error);
         }
     };
-    let basename = executable
-        .trim_matches('"')
-        .rsplit(['\\', '/'])
-        .next()?
-        .trim();
-    if basename.is_empty() {
-        None
-    } else {
-        Some(basename.to_string())
-    }
-}
-
-/// True only when the `reg query` output contains `value_name` with data whose
-/// executable basename is exactly `executable_name` (case-insensitive).
-#[cfg(any(target_os = "windows", test))]
-fn run_query_matches_executable(
-    query_output: &str,
-    value_name: &str,
-    executable_name: &str,
-) -> bool {
-    parse_run_value_data(query_output, value_name)
-        .and_then(|command| command_executable_basename(&command))
-        .is_some_and(|basename| basename.eq_ignore_ascii_case(executable_name))
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum StartOnLoginHandoff {
-    Disabled,
-    RegistrationFailed,
-    ConfirmationFailed,
-    LegacyCleaned,
-}
-
-/// Reconciles the start-on-login handoff for one launch: register and confirm
-/// QuackQuota's own Run value before removing legacy QuotaQuack/OpenUsage
-/// entries. Called on every launch (not gated by the data migration marker) so
-/// a failed cleanup is retried later.
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn handoff_start_on_login<Register, Confirm, Cleanup>(
-    want_autostart: bool,
-    register_new: Register,
-    confirm_new: Confirm,
-    remove_legacy: Cleanup,
-) -> StartOnLoginHandoff
-where
-    Register: FnOnce() -> bool,
-    Confirm: FnOnce() -> bool,
-    Cleanup: FnOnce(),
-{
-    if !want_autostart {
-        return StartOnLoginHandoff::Disabled;
-    }
-    if !register_new() {
-        return StartOnLoginHandoff::RegistrationFailed;
-    }
-    if !confirm_new() {
-        return StartOnLoginHandoff::ConfirmationFailed;
-    }
-    remove_legacy();
-    StartOnLoginHandoff::LegacyCleaned
-}
-
-/// Windows: after QuackQuota's own Run value is confirmed, hand "start on
-/// login" over by removing QuotaQuack's and OpenUsage's Run values. Only
-/// values whose command points at that app's executable basename are removed.
-#[cfg(target_os = "windows")]
-pub fn remove_legacy_autostart_entries() {
-    remove_legacy_autostart_entry("QuotaQuack", "QuotaQuack.exe");
-    remove_legacy_autostart_entry("OpenUsage", "OpenUsage.exe");
-}
-
-#[cfg(target_os = "windows")]
-fn query_run_value(root: &str, value_name: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let key = format!(r"{}\Software\Microsoft\Windows\CurrentVersion\Run", root);
-    let output = Command::new("reg")
-        .args(["query", &key, "/v", value_name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Windows: confirms one of the new app's Run values (HKLM or HKCU) exists and
-/// points at QuackQuota's executable before legacy entries are removed.
-#[cfg(target_os = "windows")]
-pub(crate) fn new_autostart_value_confirmed(value_name: &str, executable_name: &str) -> bool {
-    for root in ["HKLM", "HKCU"] {
-        if query_run_value(root, value_name).is_some_and(|stdout| {
-            run_query_matches_executable(&stdout, value_name, executable_name)
-        }) {
-            return true;
+    let copy_result = (|| -> io::Result<()> {
+        let mut source = File::open(temp)?;
+        io::copy(&mut source, &mut destination)?;
+        destination.sync_all()
+    })();
+    drop(destination);
+    match copy_result {
+        Ok(()) => {
+            let _ = fs::remove_file(temp);
+            Ok(true)
         }
-    }
-    false
-}
-
-#[cfg(target_os = "windows")]
-fn remove_legacy_autostart_entry(value_name: &str, executable_name: &str) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    for root in ["HKCU", "HKLM"] {
-        let key = format!(r"{}\Software\Microsoft\Windows\CurrentVersion\Run", root);
-        let query = Command::new("reg")
-            .args(["query", &key, "/v", value_name])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let Ok(query) = query else {
-            continue;
-        };
-        if !query.status.success() {
-            continue;
-        }
-        let stdout = String::from_utf8_lossy(&query.stdout);
-        if !run_query_matches_executable(&stdout, value_name, executable_name) {
-            continue;
-        }
-
-        match Command::new("reg")
-            .args(["delete", &key, "/v", value_name, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-        {
-            Ok(status) if status.success() => {
-                log::info!(
-                    "migration: removed legacy {} start-on-login entry from {}",
-                    value_name,
-                    root
-                )
-            }
-            Ok(status) => log::warn!(
-                "migration: removing legacy {} autostart entry exited with {}",
-                value_name,
-                status
-            ),
-            Err(e) => log::warn!(
-                "migration: removing legacy {} autostart entry failed: {}",
-                value_name,
-                e
-            ),
+        Err(error) => {
+            let _ = fs::remove_file(dst);
+            let _ = fs::remove_file(temp);
+            Err(error)
         }
     }
 }
@@ -426,6 +299,44 @@ mod tests {
     fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         fs::write(path, contents).expect("write");
+    }
+
+    fn launch_with_earliest_settings_writer(
+        new_dir: &Path,
+        write_default_settings: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<MigrationOutcome> {
+        let outcome = migrate_app_data(new_dir)?;
+        write_default_settings(new_dir)?;
+        Ok(outcome)
+    }
+
+    /// Simulates the settings store loading existing settings and saving the
+    /// default analytics daily marker alongside them.
+    fn save_daily_active_marker(new_dir: &Path) -> io::Result<()> {
+        let path = new_dir.join(SETTINGS_FILE_NAME);
+        let mut settings: serde_json::Value = match fs::read_to_string(&path) {
+            Ok(contents) => serde_json::from_str(&contents).map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(error) => return Err(error),
+        };
+        let object = settings
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("settings must be an object"))?;
+        if !object.contains_key("analytics") {
+            object.insert("analytics".to_string(), serde_json::json!({}));
+        }
+        let analytics = object
+            .get_mut("analytics")
+            .and_then(|value| value.as_object_mut())
+            .ok_or_else(|| io::Error::other("analytics must be an object"))?;
+        analytics.insert(
+            "daily_active_day".to_string(),
+            serde_json::json!("2026-12-19"),
+        );
+        fs::write(
+            &path,
+            serde_json::to_vec(&settings).map_err(io::Error::other)?,
+        )
     }
 
     #[test]
@@ -548,6 +459,91 @@ mod tests {
     }
 
     #[test]
+    fn migration_ignores_metadata_markers_in_quotaquack_folder() {
+        let root = temp_root("metadata-markers");
+        let quotaquack = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
+        write(&quotaquack.join(".migrated-from-openusage"), "done");
+        write(&quotaquack.join(MARKER_FILE_NAME), "done");
+        write(&quotaquack.join(IN_PROGRESS_FILE_NAME), "done");
+        write(
+            &quotaquack.join(".settings.json.quackquota-migrating"),
+            "partial",
+        );
+        let openusage = root.join(LEGACY_OPENUSAGE_IDENTIFIER);
+        write(&openusage.join("settings.json"), r#"{"startOnLogin":true}"#);
+        write(
+            &openusage
+                .join("plugins_data")
+                .join("codex")
+                .join("state.json"),
+            "state",
+        );
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+
+        let outcome = migrate_app_data(&new_dir).unwrap();
+
+        assert_eq!(
+            outcome,
+            MigrationOutcome::Migrated {
+                from: openusage,
+                files: 2
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"startOnLogin":true}"#
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("plugins_data/codex/state.json")).unwrap(),
+            "state"
+        );
+        assert!(!new_dir.join(".migrated-from-openusage").exists());
+        assert!(!new_dir.join(".settings.json.quackquota-migrating").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn copy_dir_skips_migration_metadata_files_and_directories() {
+        let root = temp_root("copy-skip-metadata");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        write(
+            &src.join(IN_PROGRESS_FILE_NAME).join("nested.json"),
+            "nested",
+        );
+        write(&src.join(".migrated-from-openusage"), "done");
+        write(&src.join(MARKER_FILE_NAME), "done");
+        write(&src.join(AUTOSTART_HANDOFF_FILE_NAME), "pending");
+        write(&src.join("settings.json.quackquota-migrating"), "partial");
+        write(&src.join(".settings.json.quackquota-migrating"), "partial");
+        write(&src.join("settings.json"), r#"{"startOnLogin":true}"#);
+        write(&src.join("plugins_data/codex/state.json"), "state");
+
+        let copied = copy_dir_missing_only(&src, &dst).unwrap();
+
+        assert_eq!(copied, 2);
+        assert_eq!(
+            fs::read_to_string(dst.join("settings.json")).unwrap(),
+            r#"{"startOnLogin":true}"#
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("plugins_data/codex/state.json")).unwrap(),
+            "state"
+        );
+        for name in [
+            IN_PROGRESS_FILE_NAME,
+            ".migrated-from-openusage",
+            MARKER_FILE_NAME,
+            AUTOSTART_HANDOFF_FILE_NAME,
+            "settings.json.quackquota-migrating",
+            ".settings.json.quackquota-migrating",
+        ] {
+            assert!(!dst.join(name).exists(), "{name} should not be copied");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn runs_only_once() {
         let root = temp_root("once");
         write(
@@ -600,6 +596,79 @@ mod tests {
     }
 
     #[test]
+    fn skipped_existing_settings_does_not_create_pending_autostart_handoff() {
+        let root = temp_root("existing-handoff");
+        write(
+            &root
+                .join(LEGACY_QUOTAQUACK_IDENTIFIER)
+                .join("settings.json"),
+            r#"{"startOnLogin":true}"#,
+        );
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+        write(&new_dir.join("settings.json"), r#"{"startOnLogin":true}"#);
+
+        assert_eq!(
+            migrate_app_data(&new_dir).unwrap(),
+            MigrationOutcome::SkippedExistingSettings
+        );
+        assert!(!new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn quotaquack_start_on_login_creates_pending_autostart_handoff() {
+        let root = temp_root("handoff-true");
+        let legacy = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+
+        assert!(matches!(
+            migrate_app_data(&new_dir).unwrap(),
+            MigrationOutcome::Migrated { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(new_dir.join(AUTOSTART_HANDOFF_FILE_NAME)).unwrap(),
+            LEGACY_QUOTAQUACK_IDENTIFIER
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn quotaquack_without_start_on_login_does_not_create_pending_autostart_handoff() {
+        for (label, settings_contents) in [
+            ("false", r#"{"startOnLogin":false}"#),
+            ("absent", r#"{"theme":"dark"}"#),
+        ] {
+            let root = temp_root(&format!("handoff-{label}"));
+            let legacy = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
+            write(&legacy.join("settings.json"), settings_contents);
+            let new_dir = root.join(CURRENT_IDENTIFIER);
+
+            assert!(matches!(
+                migrate_app_data(&new_dir).unwrap(),
+                MigrationOutcome::Migrated { .. }
+            ));
+            assert!(!new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn openusage_start_on_login_does_not_create_pending_autostart_handoff() {
+        let root = temp_root("handoff-openusage");
+        let legacy = root.join(LEGACY_OPENUSAGE_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+
+        assert!(matches!(
+            migrate_app_data(&new_dir).unwrap(),
+            MigrationOutcome::Migrated { .. }
+        ));
+        assert!(!new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn nothing_to_migrate_without_legacy_dir() {
         let root = temp_root("none");
         let new_dir = root.join(CURRENT_IDENTIFIER);
@@ -632,6 +701,33 @@ mod tests {
             "new-cache"
         );
         assert!(!copy_temp_path(&new_dir.join("usage-api-cache.json")).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publish_without_replacing_creates_destination_and_removes_temp() {
+        let root = temp_root("publish-create");
+        let temp = root.join(".settings.json.quackquota-migrating");
+        let dst = root.join("settings.json");
+        fs::write(&temp, "fresh").unwrap();
+
+        assert!(publish_without_replacing(&temp, &dst).unwrap());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "fresh");
+        assert!(!temp.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publish_without_replacing_does_not_overwrite_existing_destination() {
+        let root = temp_root("publish-existing");
+        let temp = root.join(".settings.json.quackquota-migrating");
+        let dst = root.join("settings.json");
+        fs::write(&temp, "fresh").unwrap();
+        fs::write(&dst, "existing").unwrap();
+
+        assert!(!publish_without_replacing(&temp, &dst).unwrap());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "existing");
+        assert!(!temp.exists());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -675,6 +771,7 @@ mod tests {
         assert!(new_dir.join(MARKER_FILE_NAME).exists());
         assert!(!new_dir.join(IN_PROGRESS_FILE_NAME).exists());
         assert!(!temp.exists());
+        assert!(new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
         assert!(legacy.join("settings.json").exists());
         let _ = fs::remove_dir_all(root);
     }
@@ -715,6 +812,7 @@ mod tests {
         );
         assert!(new_dir.join(MARKER_FILE_NAME).exists());
         assert!(!new_dir.join(IN_PROGRESS_FILE_NAME).exists());
+        assert!(new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -748,114 +846,68 @@ mod tests {
     }
 
     #[test]
-    fn run_query_matches_only_the_executable_basename() {
-        let output = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    QuotaQuack    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\QuotaQuack\\QuotaQuack.exe\" --hidden\r\n";
-        assert!(run_query_matches_executable(
-            output,
-            "QuotaQuack",
-            "QuotaQuack.exe"
-        ));
-        assert!(!run_query_matches_executable(
-            output,
-            "QuotaQuack",
-            "OpenUsage.exe"
-        ));
-        let unquoted =
-            "...\r\n    OpenUsage    REG_EXPAND_SZ    %LOCALAPPDATA%\\OpenUsage\\OpenUsage.exe\r\n";
-        assert!(run_query_matches_executable(
-            unquoted,
-            "OpenUsage",
-            "OpenUsage.exe"
-        ));
-    }
-
-    #[test]
-    fn run_query_ignores_unrelated_command_under_legacy_value_name() {
-        // The value name contains "QuotaQuack" and the command ends in .exe,
-        // but the executable is not QuotaQuack.exe.
-        let output = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    QuotaQuack    REG_SZ    \"C:\\Tools\\not-quotaquack.exe\"\r\n";
-        assert!(!run_query_matches_executable(
-            output,
-            "QuotaQuack",
-            "QuotaQuack.exe"
-        ));
-        let helper = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    QuotaQuack    REG_SZ    C:\\Tools\\QuotaQuackHelper.exe\r\n";
-        assert!(!run_query_matches_executable(
-            helper,
-            "QuotaQuack",
-            "QuotaQuack.exe"
-        ));
-    }
-
-    #[test]
-    fn start_on_login_handoff_does_not_remove_legacy_when_registration_fails() {
-        let mut confirm_called = false;
-        let mut cleanup_called = false;
-        let outcome = handoff_start_on_login(
-            true,
-            || false,
-            || {
-                confirm_called = true;
-                true
-            },
-            || {
-                cleanup_called = true;
-            },
+    fn failed_migration_then_full_restart_preserves_legacy_settings() {
+        let root = temp_root("failed-restart");
+        let legacy = root.join(LEGACY_QUOTAQUACK_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
+        write(
+            &legacy.join("plugins_data").join("codex").join("state.json"),
+            "state",
         );
+        let new_dir = root.join(CURRENT_IDENTIFIER);
+        // A file where the legacy folder has a directory makes the first
+        // launch's copy fail.
+        write(&new_dir.join("plugins_data"), "blocker");
 
-        assert_eq!(outcome, StartOnLoginHandoff::RegistrationFailed);
-        assert!(!confirm_called);
-        assert!(!cleanup_called);
-    }
+        let first_launch = launch_with_earliest_settings_writer(&new_dir, |dir| {
+            save_daily_active_marker(dir).map_err(|error| {
+                panic!("first launch settings writer must not run: {error}");
+            })
+        });
 
-    #[test]
-    fn start_on_login_handoff_waits_for_confirmation_before_cleanup() {
-        let mut cleanup_called = false;
-        let outcome = handoff_start_on_login(
-            true,
-            || true,
-            || false,
-            || {
-                cleanup_called = true;
-            },
+        assert!(first_launch.is_err());
+        match fs::read_to_string(new_dir.join(SETTINGS_FILE_NAME)) {
+            Ok(contents) => {
+                let settings: serde_json::Value = serde_json::from_str(&contents).unwrap();
+                assert!(settings.get("analytics").is_none());
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+        }
+        assert!(!new_dir.join(MARKER_FILE_NAME).exists());
+        assert!(!new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
+        assert!(new_dir.join(IN_PROGRESS_FILE_NAME).exists());
+
+        fs::remove_file(new_dir.join("plugins_data")).unwrap();
+        let second_launch =
+            launch_with_earliest_settings_writer(&new_dir, save_daily_active_marker);
+
+        assert!(matches!(
+            second_launch.unwrap(),
+            MigrationOutcome::Migrated { .. }
+        ));
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(new_dir.join(SETTINGS_FILE_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(
+            settings
+                .get("startOnLogin")
+                .and_then(|value| value.as_bool()),
+            Some(true)
         );
-
-        assert_eq!(outcome, StartOnLoginHandoff::ConfirmationFailed);
-        assert!(!cleanup_called);
-    }
-
-    #[test]
-    fn start_on_login_handoff_retries_legacy_cleanup_on_later_launches() {
-        let mut attempts = 0;
-        let mut legacy_removed = false;
-
-        // Launch 1: registration succeeds, cleanup runs but fails to remove.
-        let outcome = handoff_start_on_login(
-            true,
-            || true,
-            || true,
-            || {
-                attempts += 1;
-            },
+        assert_eq!(
+            settings
+                .get("analytics")
+                .and_then(|analytics| analytics.get("daily_active_day"))
+                .and_then(|value| value.as_str()),
+            Some("2026-12-19")
         );
-        assert_eq!(outcome, StartOnLoginHandoff::LegacyCleaned);
-        assert_eq!(attempts, 1);
-        assert!(!legacy_removed);
-
-        // Launch 2: cleanup is retried even though migration is already done.
-        let outcome = handoff_start_on_login(
-            true,
-            || true,
-            || true,
-            || {
-                attempts += 1;
-                if attempts == 2 {
-                    legacy_removed = true;
-                }
-            },
+        assert_eq!(
+            fs::read_to_string(new_dir.join("plugins_data/codex/state.json")).unwrap(),
+            "state"
         );
-        assert_eq!(outcome, StartOnLoginHandoff::LegacyCleaned);
-        assert_eq!(attempts, 2);
-        assert!(legacy_removed);
+        assert!(new_dir.join(MARKER_FILE_NAME).exists());
+        assert!(new_dir.join(AUTOSTART_HANDOFF_FILE_NAME).exists());
+        assert!(!new_dir.join(IN_PROGRESS_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(root);
     }
 }
