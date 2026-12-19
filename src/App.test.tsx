@@ -451,6 +451,67 @@ describe("App", () => {
     expect(await screen.findByText("1 provider · All checked")).toBeInTheDocument()
   })
 
+  it("keeps switch-required saved logins out of attention, errors, and cooldowns", async () => {
+    const fetchedAt = new Date().toISOString()
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            accountsSupported: true,
+            lines: [
+              { type: "progress", label: "Session", scope: "overview" },
+              { type: "progress", label: "Weekly", scope: "overview" },
+            ],
+            primaryCandidates: ["Session"],
+            weeklyCandidate: "Weekly",
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+        ]
+      }
+      if (command === "get_cached_usage") {
+        return [
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            lines: [
+              { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+            ],
+            fetchedAt,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("1 provider · All checked")).toBeInTheDocument()
+    const row = screen.getByRole("button", {
+      name: "Alpha, Needs switch, Paused, Switch to this login to refresh",
+    })
+    expect(row).toHaveClass("qq-tone-muted")
+    expect(screen.getByText("Switch to this login to refresh")).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Update failed/)).toBeNull()
+    expect(screen.queryByText(/^Last attempt/)).toBeNull()
+    expect(screen.queryByText(/^Refresh in/)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull()
+    expect(screen.getByRole("button", { name: "Refresh usage" })).toBeInTheDocument()
+  })
+
   it("calls migrateLegacyTraySettings before loadMenubarIconStyle during bootstrap", async () => {
     state.isTauriMock.mockReturnValue(true)
     render(<App />)

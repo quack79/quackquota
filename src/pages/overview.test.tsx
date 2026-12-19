@@ -208,6 +208,51 @@ describe("OverviewPage", () => {
     expect(soon).toHaveClass("qq-tone-soon")
   })
 
+  it("renders a switch-required saved login as a muted paused account row", () => {
+    const base = createPlugin({
+      id: "claude",
+      name: "Claude",
+      lines: [
+        { type: "progress", label: "Session", scope: "overview" },
+        { type: "progress", label: "Weekly", scope: "overview" },
+      ],
+      primaryCandidates: ["Session"],
+      weeklyCandidate: "Weekly",
+      dataLines: [
+        { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+      ],
+    })
+    const plugin: DisplayPluginState = {
+      ...base,
+      accountKey: "claude:work",
+      account: {
+        id: "claude:work",
+        providerId: "claude",
+        kind: "folder",
+        displayLabel: "Work",
+        enabled: true,
+      },
+      data: {
+        ...base.data!,
+        accountId: "claude:work",
+        accountLabel: "Work",
+      },
+    }
+
+    render(<OverviewPage {...createProps({ plugins: [plugin] })} />)
+
+    const row = screen.getByRole("button", {
+      name: "Claude, Work, Needs switch, Paused, Switch to this login to refresh",
+    })
+    expect(row).toHaveClass("qq-tone-muted")
+    expect(row).not.toHaveClass("qq-tone-warn")
+    expect(within(row).getByText("Needs switch")).toBeInTheDocument()
+    expect(within(row).getByText("Paused")).toBeInTheDocument()
+    expect(within(row).getByText("Switch to this login to refresh")).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Update failed/)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull()
+  })
+
   it("orders rows manually, by attention, and keeps manual order for weekly", () => {
     const plugins = [
       createPlugin({

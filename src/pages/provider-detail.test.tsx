@@ -454,6 +454,38 @@ describe("ProviderDetailPage", () => {
     rerender(<ProviderDetailPage {...createProps({ plugin: emptyPlugin })} />)
     expect(screen.getByText(/No reading yet\./)).toBeInTheDocument()
   })
+
+  it("shows the switch hint in a muted status section without an error note or Retry", () => {
+    const plugin = createPlugin({
+      id: "claude",
+      name: "Claude",
+      lines: [
+        { type: "progress", label: "Session", scope: "overview" },
+        { type: "progress", label: "Weekly", scope: "overview" },
+      ],
+      primaryCandidates: ["Session"],
+      weeklyCandidate: "Weekly",
+      dataLines: [
+        { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+      ],
+      lastUpdatedAt: NOW,
+    })
+
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    const hint = screen.getByText("Switch to this login to refresh")
+    const section = hint.closest("section")
+    expect(section).not.toBeNull()
+    expect(section).toHaveAttribute("aria-label", "Status")
+    expect(section).toHaveClass("qq-tone-muted")
+    expect(section).not.toHaveClass("qq-tone-warn")
+    expect(screen.getByRole("heading", { name: "Status" })).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Last known reading|Couldn't update/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Check connection" })).toBeNull()
+    expect(document.querySelector(".qq-tone-warn")).toBeNull()
+    expect(screen.getByRole("button", { name: "All providers" })).toBeInTheDocument()
+  })
 })
 
 describe("ProviderDetailPage account tabs", () => {

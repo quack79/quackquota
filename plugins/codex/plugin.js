@@ -25,9 +25,6 @@
   const ERR_USAGE_CONNECTION = "Usage request failed. Check your connection."
   const ERR_USAGE_AFTER_REFRESH = "Usage request failed after refresh. Try again."
   const ERR_SWITCH_TO_REFRESH = "Switch to this login to refresh"
-  const ERR_SAVED_LOGIN_NOT_UPDATED = "Saved login could not be updated, save it again"
-  const ERR_VAULT_REFRESHED_ELSEWHERE =
-    "This saved login was refreshed elsewhere. Save current login again."
   const ERR_INVALID_CREDENTIALS_TEXT =
     "Paste the Codex auth.json contents (tokens.access_token is required)."
 
@@ -205,6 +202,21 @@
     return computeAccountIdentity(ctx, auth)
   }
 
+  function switchToRefreshHint(ctx, auth) {
+    const result = {
+      plan: null,
+      lines: [
+        ctx.line.badge({
+          label: "Status",
+          text: ERR_SWITCH_TO_REFRESH,
+        }),
+      ],
+    }
+    const account = buildAccountIdentity(ctx, auth)
+    if (account) result.account = account
+    return result
+  }
+
   function parseVaultAuth(ctx, credentialsText) {
     if (typeof credentialsText !== "string" || !credentialsText) return null
     const auth = tryParseAuthJson(ctx, credentialsText)
@@ -267,20 +279,6 @@
     const auth = authState && authState.auth ? authState.auth : null
     if (!auth) return false
 
-    if (authState.source === "vault") {
-      const accountId = ctx.account && ctx.account.id
-      if (
-        !accountId ||
-        !ctx.host.accounts ||
-        typeof ctx.host.accounts.writeSecret !== "function"
-      ) {
-        ctx.host.log.warn("vault secret write unsupported in this host")
-        return false
-      }
-      ctx.host.accounts.writeSecret(accountId, JSON.stringify(compactVaultAuth(auth)))
-      return true
-    }
-
     if (authState.source === "file" && authState.authPath) {
       ctx.host.fs.writeText(authState.authPath, JSON.stringify(auth, null, 2))
       return true
@@ -342,6 +340,31 @@
     return nowMs - lastMs > REFRESH_AGE_MS
   }
 
+  function accessTokenExpiresAtMs(ctx, auth) {
+    const accessToken = auth && auth.tokens && auth.tokens.access_token
+    if (!accessToken || !ctx.jwt || typeof ctx.jwt.decodePayload !== "function") {
+      return null
+    }
+    let payload = null
+    try {
+      payload = ctx.jwt.decodePayload(accessToken)
+    } catch {
+      return null
+    }
+    const exp = payload && payload.exp
+    if (typeof exp !== "number" || !Number.isFinite(exp)) return null
+    return exp * 1000
+  }
+
+  function isVaultAccessTokenExpired(ctx, auth, nowMs) {
+    const expiresAtMs = accessTokenExpiresAtMs(ctx, auth)
+    if (expiresAtMs !== null) return expiresAtMs <= nowMs
+    if (!auth.last_refresh) return false
+    const lastMs = ctx.util.parseDateMs(auth.last_refresh)
+    if (lastMs === null) return false
+    return nowMs - lastMs > REFRESH_AGE_MS
+  }
+
   function reloadAuthState(ctx, authState) {
     let reloaded = null
     if (authState.source === "file" && authState.authPath) {
@@ -376,6 +399,10 @@
   }
 
   function refreshToken(ctx, authState) {
+    if (authState.source === "vault") {
+      ctx.host.log.warn("refresh skipped: saved vault logins never refresh their own tokens")
+      return null
+    }
     const auth = authState.auth
     if (!auth.tokens || !auth.tokens.refresh_token) {
       ctx.host.log.warn("refresh skipped: no refresh token")
@@ -412,9 +439,6 @@
         throw ERR_SESSION_EXPIRED
       }
       if (code === "refresh_token_reused") {
-        if (authState.source === "vault") {
-          throw ERR_VAULT_REFRESHED_ELSEWHERE
-        }
         throw ERR_TOKEN_CONFLICT
       }
       if (code === "refresh_token_invalidated") {
@@ -449,34 +473,14 @@
     })
     const nextAuthState = Object.assign({}, authState, { auth: nextAuth })
 
-    if (authState.source === "vault") {
-      let persisted = false
-      let lastError = null
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          persisted = saveAuth(ctx, nextAuthState)
-          if (persisted) break
-          lastError = "vault secret write unsupported"
-        } catch (e) {
-          lastError = e
-        }
+    try {
+      const saved = saveAuth(ctx, nextAuthState)
+      if (!saved) {
+        ctx.host.log.warn("refresh succeeded but auth persistence was not possible")
       }
-      if (!persisted) {
-        ctx.host.log.error(
-          "refresh succeeded but saved login could not be updated: " + String(lastError)
-        )
-        throw ERR_SAVED_LOGIN_NOT_UPDATED
-      }
-    } else {
-      try {
-        const saved = saveAuth(ctx, nextAuthState)
-        if (!saved) {
-          ctx.host.log.warn("refresh succeeded but auth persistence was not possible")
-        }
-      } catch (e) {
-        ctx.host.log.warn("refresh succeeded but failed to save auth: " + String(e))
-        throw markPersistenceError(e)
-      }
+    } catch (e) {
+      ctx.host.log.warn("refresh succeeded but failed to save auth: " + String(e))
+      throw markPersistenceError(e)
     }
 
     auth.tokens.access_token = nextTokens.access_token
@@ -946,8 +950,7 @@
       let accountId = auth.tokens.account_id
       let proactiveRefreshAuthError = null
 
-      if (needsRefresh(ctx, auth, nowMs)) {
-        if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
+      if (!opts.skipRefresh && needsRefresh(ctx, auth, nowMs)) {
         ctx.host.log.info("token needs refresh")
         const reload = reloadAuthState(ctx, authState)
         if (reload.status === "error") throw reload.error
@@ -989,7 +992,7 @@
             }
           },
           refresh: () => {
-            if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
+            if (opts.inactiveVault) return null
             const reload = reloadAuthState(ctx, authState)
             if (reload.status === "error") throw reload.error
             if (reload.status === "changed") {
@@ -1016,7 +1019,6 @@
       }
 
       if (didReloadAuth && ctx.util.isAuthStatus(resp.status)) {
-        if (opts.noRefresh) throw ERR_SWITCH_TO_REFRESH
         ctx.host.log.info("reloaded auth returned 401, attempting refresh")
         didRefresh = true
         const refreshed = refreshToken(ctx, authState)
@@ -1031,6 +1033,10 @@
       }
 
       if (ctx.util.isAuthStatus(resp.status)) {
+        if (opts.inactiveVault) {
+          ctx.host.log.info("saved login usage returned " + resp.status + "; prompting to switch login")
+          return switchToRefreshHint(ctx, authState.auth)
+        }
         ctx.host.log.error("usage returned auth error after all retries: status=" + resp.status)
         throw ERR_TOKEN_EXPIRED
       }
@@ -1313,14 +1319,7 @@
       const matchesLive =
         account.matchesDefault === true ||
         (!!liveAuthState && authsShareTokens(auth, liveAuthState.auth))
-      if (matchesLive) {
-        if (!liveAuthState) {
-          return probeWithAuthState(
-            ctx,
-            { auth, authPath: null, source: "vault" },
-            { noRefresh: true }
-          )
-        }
+      if (matchesLive && liveAuthState) {
         const stateRef = { current: liveAuthState }
         try {
           return probeWithAuthState(ctx, liveAuthState, { stateRef })
@@ -1331,7 +1330,14 @@
           }
         }
       }
-      return probeWithAuthState(ctx, { auth, authPath: null, source: "vault" })
+      if (isVaultAccessTokenExpired(ctx, auth, Date.now())) {
+        return switchToRefreshHint(ctx, auth)
+      }
+      return probeWithAuthState(
+        ctx,
+        { auth, authPath: null, source: "vault" },
+        { skipRefresh: true, inactiveVault: true }
+      )
     }
 
     const fileAuth = loadFileAuthCandidates(ctx)

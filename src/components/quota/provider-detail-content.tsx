@@ -23,8 +23,10 @@ import {
   getDetailLines,
   getOverviewTextLine,
   getPrimaryProgressLine,
+  getSwitchLoginBadge,
   getWeeklyProgressLine,
   getWindowDetail,
+  isSwitchLoginBadge,
   type ProgressLine,
 } from "@/lib/quota-view"
 import type {
@@ -195,7 +197,11 @@ function ProviderDetailContentForProvider({
     })
   )
 
-  const topLine = progressLines.length === 0 ? getOverviewTextLine(plugin) : null
+  const switchBadge = getSwitchLoginBadge(plugin)
+  const topLine =
+    switchBadge ??
+    (progressLines.length === 0 ? getOverviewTextLine(plugin) : null)
+  const topIsSwitch = isSwitchLoginBadge(topLine)
   const topText =
     topLine != null ? topLineText(topLine, gbpQuote) : null
   const topLineAmountUsd =
@@ -303,7 +309,10 @@ function ProviderDetailContentForProvider({
         {topLine && topText !== null ? (
           <section
             aria-label={topLine.label}
-            className="qq-tone-normal border-b border-qq-line pb-3 pt-0.5 last:border-b-0"
+            className={cn(
+              "border-b border-qq-line pb-3 pt-0.5 last:border-b-0",
+              topIsSwitch ? "qq-tone-muted" : "qq-tone-normal"
+            )}
           >
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="text-[15px] font-[670]">{topLine.label}</h3>

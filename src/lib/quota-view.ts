@@ -41,12 +41,13 @@ export type QuotaState =
   | "near"
   | "out"
   | "soon"
+  | "switch"
   | "auth"
   | "stale"
   | "error"
   | "unavailable"
 
-export type QuotaTone = "normal" | "near" | "out" | "soon" | "warn"
+export type QuotaTone = "normal" | "near" | "out" | "soon" | "warn" | "muted"
 
 export type AllowanceOptions = {
   displayMode: DisplayMode
@@ -101,6 +102,7 @@ export const QUOTA_STATE_LABELS: Record<QuotaState, string> = {
   near: "Near limit",
   out: "Limit reached",
   soon: "Resets soon",
+  switch: "Needs switch",
   auth: "Sign-in required",
   stale: "Stale reading",
   error: "Update failed",
@@ -113,6 +115,7 @@ export const QUOTA_STATE_TONES: Record<QuotaState, QuotaTone> = {
   near: "near",
   out: "out",
   soon: "soon",
+  switch: "muted",
   auth: "warn",
   stale: "warn",
   error: "warn",
@@ -183,6 +186,19 @@ function findByLabel<T extends MetricLine>(lines: MetricLine[], label: string, g
 
 function isNoUsageDataBadge(line: MetricLine): boolean {
   return line.type === "badge" && /no usage data/i.test(line.text)
+}
+
+export const SWITCH_LOGIN_HINT = "Switch to this login to refresh"
+
+export function isSwitchLoginBadge(
+  line: MetricLine | null | undefined
+): line is BadgeLine {
+  return line?.type === "badge" && line.text === SWITCH_LOGIN_HINT
+}
+
+export function getSwitchLoginBadge(plugin: QuotaPlugin): BadgeLine | null {
+  const lines = plugin.data?.lines ?? []
+  return lines.find(isSwitchLoginBadge) ?? null
 }
 
 export function getWeeklyProgressLine(plugin: QuotaPlugin): ProgressLine | null {
@@ -359,6 +375,19 @@ export function getOverviewMetric(
       statusLabel: QUOTA_STATE_LABELS[state],
       valueText: state === "stale" ? "Stale" : "No reading",
       windowLabel,
+      trackFraction: null,
+      kind: "status",
+    }
+  }
+
+  const switchBadge = getSwitchLoginBadge(plugin)
+  if (switchBadge) {
+    return {
+      state: "switch",
+      tone: "muted",
+      statusLabel: QUOTA_STATE_LABELS.switch,
+      valueText: "Paused",
+      windowLabel: SWITCH_LOGIN_HINT,
       trackFraction: null,
       kind: "status",
     }

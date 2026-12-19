@@ -44,6 +44,7 @@ const ATTENTION_WEIGHTS: Record<QuotaState, number> = {
   error: 3,
   soon: 4,
   normal: 5,
+  switch: 5,
   loading: 6,
   unavailable: 6,
 }

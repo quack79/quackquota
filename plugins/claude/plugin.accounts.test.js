@@ -136,52 +136,50 @@ describe("claude account support", () => {
     expect(vaultCtx.host.keychain.writeGenericPassword).not.toHaveBeenCalled()
   })
 
-  it("writes refreshed vault credentials through host.accounts.writeSecret as compact JSON", () => {
+  it("returns a switch-login hint for an expired inactive saved login without requests", () => {
     const ctx = makeCtx()
     ctx.account = {
       id: "claude:aaaaaaaa",
       providerId: "claude",
       kind: "vault",
+      identity: {
+        key: "vault-account:org",
+        email: "alice@example.com",
+        extra: "ignored",
+      },
       credentialsText: JSON.stringify({
         claudeAiOauth: {
           accessToken: "old-vault-token",
           refreshToken: "old-refresh",
-          expiresAt: 1,
+          expiresAt: Date.now() - 1000,
           subscriptionType: "pro",
         },
         mcpOAuth: { secret: "must-not-be-copied" },
       }),
     }
     const { writeSecret } = installAccountsHost(ctx, {
-      cachedIdentity: { key: "vault-account:org" },
+      cachedIdentity: { key: "cached:org" },
     })
-    mockClaudeHttp(ctx, {
-      usage: (request) => {
-        if (request.headers.Authorization !== "Bearer new-vault-token") {
-          throw new Error("unexpected auth: " + request.headers.Authorization)
-        }
-        return usageResponse(33)
-      },
-      onRefresh: () => ({
-        status: 200,
-        bodyText: JSON.stringify({
-          access_token: "new-vault-token",
-          refresh_token: "new-refresh",
-          expires_in: 3600,
-        }),
-      }),
-    })
+    mockClaudeHttp(ctx)
 
     const result = plugin.probe(ctx)
 
-    expect(result.lines.find((l) => l.label === "Session").used).toBe(33)
-    expect(writeSecret).toHaveBeenCalledTimes(1)
-    expect(writeSecret).toHaveBeenCalledWith("claude:aaaaaaaa", expect.any(String))
-    const saved = JSON.parse(writeSecret.mock.calls[0][1])
-    expect(Object.keys(saved)).toEqual(["claudeAiOauth"])
-    expect(saved.claudeAiOauth.accessToken).toBe("new-vault-token")
-    expect(saved.claudeAiOauth.refreshToken).toBe("new-refresh")
-    expect(saved.mcpOAuth).toBeUndefined()
+    expect(result).toEqual({
+      plan: "Pro",
+      lines: [
+        {
+          type: "badge",
+          label: "Status",
+          text: "Switch to this login to refresh",
+        },
+      ],
+      account: {
+        key: "vault-account:org",
+        email: "alice@example.com",
+      },
+    })
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(writeSecret).not.toHaveBeenCalled()
     expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
     expect(ctx.host.keychain.writeGenericPassword).not.toHaveBeenCalled()
     expect(ctx.host.keychain.writeGenericPasswordForCurrentUser).not.toHaveBeenCalled()
@@ -242,157 +240,181 @@ describe("claude account support", () => {
     expect(ctx.host.keychain.writeGenericPasswordForCurrentUser).not.toHaveBeenCalled()
   })
 
-  it("throws a clear error when vault refresh needs writeSecret but host.accounts is absent", () => {
+  it("probes an inactive saved login with its valid access token without refreshing", () => {
     const ctx = makeCtx()
     ctx.account = {
-      id: "claude:cccccccc",
+      id: "claude:valid-saved",
       providerId: "claude",
       kind: "vault",
+      identity: PROFILE_IDENTITY,
       credentialsText: JSON.stringify({
         claudeAiOauth: {
-          accessToken: "old-vault-token",
-          refreshToken: "old-refresh",
-          expiresAt: 1,
+          accessToken: "saved-token",
+          refreshToken: "saved-refresh",
+          // Inside the 5-minute refresh buffer, but still actually valid.
+          expiresAt: Date.now() + 60_000,
+          subscriptionType: "pro",
         },
       }),
     }
-    ctx.host.http.request.mockReturnValue({
-      status: 200,
-      bodyText: JSON.stringify({
-        access_token: "new-vault-token",
-        refresh_token: "new-refresh",
-        expires_in: 3600,
-      }),
+    const { writeSecret } = installAccountsHost(ctx, {
+      cachedIdentity: PROFILE_IDENTITY,
     })
-
-    expect(() => plugin.probe(ctx)).toThrow(
-      "Cannot save credentials: host account secret storage is unavailable."
-    )
-  })
-
-  it("retries once when saving refreshed vault credentials fails then succeeds", () => {
-    const ctx = makeCtx()
-    ctx.account = {
-      id: "claude:retry-ok",
-      providerId: "claude",
-      kind: "vault",
-      credentialsText: JSON.stringify({
-        claudeAiOauth: {
-          accessToken: "old-vault-token",
-          refreshToken: "old-refresh",
-          expiresAt: 1,
-        },
-      }),
-    }
-    let writeAttempts = 0
-    const writeSecret = vi.fn(() => {
-      writeAttempts += 1
-      if (writeAttempts === 1) throw new Error("transient failure")
-    })
-    installAccountsHost(ctx, {
-      writeSecret,
-      cachedIdentity: { key: "retry:org" },
-    })
+    let refreshRequests = 0
+    let usageRequests = 0
     mockClaudeHttp(ctx, {
       usage: (request) => {
-        if (request.headers.Authorization !== "Bearer new-vault-token") {
+        usageRequests += 1
+        if (request.headers.Authorization !== "Bearer saved-token") {
           throw new Error("unexpected auth: " + request.headers.Authorization)
         }
-        return usageResponse(35)
+        return usageResponse(41)
       },
-      onRefresh: () => ({
-        status: 200,
-        bodyText: JSON.stringify({
-          access_token: "new-vault-token",
-          refresh_token: "new-refresh",
-          expires_in: 3600,
-        }),
-      }),
+      onRefresh: () => {
+        refreshRequests += 1
+        return usageResponse(1)
+      },
     })
 
     const result = plugin.probe(ctx)
 
-    expect(result.lines.find((l) => l.label === "Session").used).toBe(35)
-    expect(writeSecret).toHaveBeenCalledTimes(2)
+    expect(result.plan).toBe("Pro")
+    expect(result.lines.find((l) => l.label === "Session").used).toBe(41)
+    expect(usageRequests).toBe(1)
+    expect(refreshRequests).toBe(0)
+    expect(
+      ctx.host.http.request.mock.calls.some(([req]) =>
+        String(req.url).includes("/oauth/token")
+      )
+    ).toBe(false)
+    expect(writeSecret).not.toHaveBeenCalled()
   })
 
-  it("throws after one retry when refreshed vault credentials cannot be written", () => {
+  it("probes a saved login with a missing expiresAt and hints on 401 without refreshing", () => {
     const ctx = makeCtx()
-    const oldText = JSON.stringify({
-      claudeAiOauth: {
-        accessToken: "old-vault-token",
-        refreshToken: "old-refresh",
-        expiresAt: 1,
-      },
-    })
     ctx.account = {
-      id: "claude:failwrite",
+      id: "claude:missing-expiry",
       providerId: "claude",
       kind: "vault",
-      credentialsText: oldText,
-    }
-    const writeSecret = vi.fn(() => {
-      throw new Error("vault unavailable")
-    })
-    installAccountsHost(ctx, {
-      writeSecret,
-      cachedIdentity: { key: "failwrite:org" },
-    })
-    mockClaudeHttp(ctx, {
-      onRefresh: () => ({
-        status: 200,
-        bodyText: JSON.stringify({
-          access_token: "new-vault-token",
-          refresh_token: "new-refresh",
-          expires_in: 3600,
-        }),
+      identity: PROFILE_IDENTITY,
+      credentialsText: JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "opaque-vault-token",
+          refreshToken: "vault-refresh",
+          subscriptionType: "pro",
+        },
       }),
+    }
+    const { writeSecret } = installAccountsHost(ctx)
+    let refreshRequests = 0
+    let usageRequests = 0
+    mockClaudeHttp(ctx, {
+      usage: () => {
+        usageRequests += 1
+        return { status: 401, bodyText: "" }
+      },
+      onRefresh: () => {
+        refreshRequests += 1
+        return usageResponse(1)
+      },
     })
 
-    expect(() => plugin.probe(ctx)).toThrow("Saved login could not be updated, save it again")
-    expect(writeSecret).toHaveBeenCalledTimes(2)
-    expect(writeSecret.mock.calls[0][0]).toBe("claude:failwrite")
-    expect(writeSecret.mock.calls[1][1]).toBe(writeSecret.mock.calls[0][1])
-    const attempted = JSON.parse(writeSecret.mock.calls[0][1])
-    expect(attempted.claudeAiOauth.accessToken).toBe("new-vault-token")
-    expect(ctx.account.credentialsText).toBe(oldText)
+    const first = plugin.probe(ctx)
+    const second = plugin.probe(ctx)
+
+    for (const result of [first, second]) {
+      expect(result).toEqual({
+        plan: "Pro",
+        lines: [
+          {
+            type: "badge",
+            label: "Status",
+            text: "Switch to this login to refresh",
+          },
+        ],
+        account: PROFILE_IDENTITY,
+      })
+    }
+    expect(usageRequests).toBe(2)
+    expect(refreshRequests).toBe(0)
+    expect(
+      ctx.host.http.request.mock.calls.some(([req]) =>
+        String(req.url).includes("/oauth/token")
+      )
+    ).toBe(false)
+    expect(
+      ctx.host.http.request.mock.calls.some(([req]) =>
+        String(req.url).includes("/api/oauth/profile")
+      )
+    ).toBe(false)
+    expect(writeSecret).not.toHaveBeenCalled()
   })
 
-  it("tells the user to save again when a vault refresh token conflicts", () => {
-    const errorBodies = [
-      { error: "invalid_grant", error_description: "refresh_token_reused" },
-      { error: "refresh_token_reused" },
-    ]
-    for (const errorBody of errorBodies) {
-      plugin._resetState()
-      const ctx = makeCtx()
-      ctx.account = {
-        id: "claude:conflict",
-        providerId: "claude",
-        kind: "vault",
-        credentialsText: JSON.stringify({
-          claudeAiOauth: {
-            accessToken: "old-vault-token",
-            refreshToken: "old-refresh",
-            expiresAt: 1,
-          },
-        }),
-      }
-      const { writeSecret } = installAccountsHost(ctx, {
-        cachedIdentity: { key: "conflict:org" },
-      })
-      mockClaudeHttp(ctx, {
-        onRefresh: () => ({
-          status: 400,
-          bodyText: JSON.stringify(errorBody),
-        }),
-      })
-
-      expect(() => plugin.probe(ctx)).toThrow(
-        "Saved Claude login is out of date. Save the current Claude login again."
-      )
-      expect(writeSecret).not.toHaveBeenCalled()
+  it("uses live credentials and syncs the vault once an inactive saved login becomes live", () => {
+    const ctx = makeCtx()
+    ctx.account = {
+      id: "claude:becomes-live",
+      providerId: "claude",
+      kind: "vault",
+      matchesDefault: true,
+      identity: PROFILE_IDENTITY,
+      credentialsText: JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "old-vault-token",
+          refreshToken: "old-vault-refresh",
+          expiresAt: Date.now() - 1000,
+          subscriptionType: "pro",
+        },
+      }),
     }
+    const { writeSecret } = installAccountsHost(ctx, {
+      cachedIdentity: PROFILE_IDENTITY,
+    })
+    mockClaudeHttp(ctx, {
+      usage: (request) => {
+        if (request.headers.Authorization !== "Bearer live-token") {
+          throw new Error("unexpected auth: " + request.headers.Authorization)
+        }
+        return usageResponse(77)
+      },
+    })
+
+    const before = plugin.probe(ctx)
+    expect(before.lines).toEqual([
+      {
+        type: "badge",
+        label: "Status",
+        text: "Switch to this login to refresh",
+      },
+    ])
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(writeSecret).not.toHaveBeenCalled()
+
+    writeDefaultCreds(
+      ctx,
+      {
+        accessToken: "live-token",
+        refreshToken: "live-refresh",
+        expiresAt: Date.now() + 3600000,
+        subscriptionType: "max",
+      },
+      { mcpOAuth: { secret: "live-mcp" } }
+    )
+    ctx.host.fs.writeText.mockClear()
+
+    const result = plugin.probe(ctx)
+
+    expect(result.plan).toBe("Max")
+    expect(result.lines.find((l) => l.label === "Session").used).toBe(77)
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+    expect(writeSecret).toHaveBeenCalledTimes(1)
+    expect(writeSecret.mock.calls[0][0]).toBe("claude:becomes-live")
+    const compact = JSON.parse(writeSecret.mock.calls[0][1])
+    expect(Object.keys(compact)).toEqual(["claudeAiOauth"])
+    expect(compact.claudeAiOauth.accessToken).toBe("live-token")
+    expect(compact.claudeAiOauth.refreshToken).toBe("live-refresh")
+    expect(compact.claudeAiOauth.subscriptionType).toBe("max")
+    expect(compact.mcpOAuth).toBeUndefined()
   })
 
   it("uses live credentials for a vault matching the default and syncs compact creds back", () => {
@@ -522,18 +544,20 @@ describe("claude account support", () => {
     expect(compact.claudeAiOauth.refreshToken).toBe("rotated-refresh")
   })
 
-  it("refuses to refresh a matching vault when live credentials are missing", () => {
+  it("returns a switch-login hint for an expired matching vault when live credentials are missing", () => {
     const ctx = makeCtx()
     ctx.account = {
       id: "claude:match-nolive",
       providerId: "claude",
       kind: "vault",
       matchesDefault: true,
+      identity: PROFILE_IDENTITY,
       credentialsText: JSON.stringify({
         claudeAiOauth: {
           accessToken: "vault-token",
           refreshToken: "vault-refresh",
           expiresAt: 1,
+          subscriptionType: "pro",
         },
       }),
     }
@@ -548,23 +572,38 @@ describe("claude account support", () => {
       },
     })
 
-    expect(() => plugin.probe(ctx)).toThrow("Switch to this login to refresh")
+    const result = plugin.probe(ctx)
+
+    expect(result).toEqual({
+      plan: "Pro",
+      lines: [
+        {
+          type: "badge",
+          label: "Status",
+          text: "Switch to this login to refresh",
+        },
+      ],
+      account: PROFILE_IDENTITY,
+    })
     expect(refreshRequests).toBe(0)
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
     expect(writeSecret).not.toHaveBeenCalled()
   })
 
-  it("refuses to refresh a matching vault after a 401 when live credentials are missing", () => {
+  it("returns a switch-login hint after a 401 for a matching vault when live credentials are missing", () => {
     const ctx = makeCtx()
     ctx.account = {
       id: "claude:match-401",
       providerId: "claude",
       kind: "vault",
       matchesDefault: true,
+      identity: PROFILE_IDENTITY,
       credentialsText: JSON.stringify({
         claudeAiOauth: {
           accessToken: "vault-token",
           refreshToken: "vault-refresh",
           expiresAt: Date.now() + 3600000,
+          subscriptionType: "pro",
         },
       }),
     }
@@ -584,9 +623,31 @@ describe("claude account support", () => {
       },
     })
 
-    expect(() => plugin.probe(ctx)).toThrow("Switch to this login to refresh")
+    const result = plugin.probe(ctx)
+
+    expect(result).toEqual({
+      plan: "Pro",
+      lines: [
+        {
+          type: "badge",
+          label: "Status",
+          text: "Switch to this login to refresh",
+        },
+      ],
+      account: PROFILE_IDENTITY,
+    })
     expect(refreshRequests).toBe(0)
     expect(usageRequests).toBe(1)
+    expect(
+      ctx.host.http.request.mock.calls.some(([req]) =>
+        String(req.url).includes("/oauth/token")
+      )
+    ).toBe(false)
+    expect(
+      ctx.host.http.request.mock.calls.some(([req]) =>
+        String(req.url).includes("/api/oauth/profile")
+      )
+    ).toBe(false)
     expect(writeSecret).not.toHaveBeenCalled()
   })
 

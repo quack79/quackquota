@@ -10,6 +10,7 @@
   const SCOPES =
     "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
+  const VAULT_INACTIVE_REFRESH_HINT = "Switch to this login to refresh"
 
   // Rate-limit state persisted across probe() calls (module scope survives re-invocations).
   const MIN_USAGE_FETCH_INTERVAL_MS = 5 * 60 * 1000  // never poll more than once per 5 min
@@ -449,41 +450,7 @@
     return true
   }
 
-  function writeVaultCredentials(ctx, oauth, retryOnce) {
-    const account = getAccount(ctx)
-    if (!account || !account.id) {
-      throw "Cannot save credentials: account is unavailable."
-    }
-    const accounts = ctx.host && ctx.host.accounts
-    if (!accounts || typeof accounts.writeSecret !== "function") {
-      throw "Cannot save credentials: host account secret storage is unavailable."
-    }
-    const text = compactCredentialsText(oauth)
-    if (!text) {
-      throw "Cannot save credentials: missing Claude credentials."
-    }
-    const attempts = retryOnce ? 2 : 1
-    let lastError = null
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      try {
-        accounts.writeSecret(account.id, text)
-        return
-      } catch (e) {
-        lastError = e
-      }
-    }
-    if (retryOnce) {
-      ctx.host.log.error("failed to update saved Claude login: " + String(lastError))
-      throw "Saved login could not be updated, save it again"
-    }
-    throw lastError
-  }
-
   function saveCredentials(ctx, source, serviceName, fullData) {
-    if (source === "vault") {
-      writeVaultCredentials(ctx, fullData && fullData.claudeAiOauth, false)
-      return
-    }
     // MUST use minified JSON - macOS `security -w` hex-encodes values with newlines,
     // which Claude Code can't read back, causing it to invalidate the session.
     const text = JSON.stringify(fullData)
@@ -528,6 +495,10 @@
 
   function refreshToken(ctx, creds) {
     const { oauth, source, fullData } = creds
+    if (source === "vault") {
+      ctx.host.log.warn("refresh skipped: saved login cannot refresh its own tokens")
+      return null
+    }
     if (!oauth.refreshToken) {
       ctx.host.log.warn("refresh skipped: no refresh token")
       return null
@@ -569,9 +540,6 @@
         ctx.host.log.error("refresh failed: status=" + resp.status + " error=" + String(errorCode || errorDetail || "unknown"))
         const isReused = errorText.indexOf("refresh_token_reused") !== -1
         const isInvalidGrant = errorCode === "invalid_grant" || errorText.indexOf("invalid_grant") !== -1
-        if (source === "vault" && (isReused || isInvalidGrant)) {
-          throw "Saved Claude login is out of date. Save the current Claude login again."
-        }
         if (isInvalidGrant || isReused) {
           throw "Session expired. Run `claude` to log in again."
         }
@@ -601,16 +569,11 @@
       }
 
       // Persist updated credentials back to the same source we read from before
-      // mutating the in-memory copy. Vault writes are retried once; a failed
-      // write must not silently advance the in-memory token away from the saved one.
-      if (source === "vault") {
-        writeVaultCredentials(ctx, nextOauth, true)
-      } else {
-        const nextFullData = fullData || {}
-        nextFullData.claudeAiOauth = nextOauth
-        saveCredentials(ctx, source, creds.serviceName, nextFullData)
-        creds.fullData = nextFullData
-      }
+      // mutating the in-memory copy.
+      const nextFullData = fullData || {}
+      nextFullData.claudeAiOauth = nextOauth
+      saveCredentials(ctx, source, creds.serviceName, nextFullData)
+      creds.fullData = nextFullData
       creds.oauth = nextOauth
 
       ctx.host.log.info("refresh succeeded, new token expires in " + (body.expires_in || "unknown") + "s")
@@ -1193,9 +1156,40 @@
     }
   }
 
+  function isOauthTokenExpired(oauth, nowMs) {
+    if (!oauth) return false
+    const expiresAt = oauth.expiresAt
+    return typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt <= nowMs
+  }
+
+  function planFromOauth(ctx, oauth) {
+    if (!oauth || !oauth.subscriptionType) return null
+    const basePlan = ctx.fmt.planLabel(oauth.subscriptionType)
+    if (!basePlan) return null
+    let tierSuffix = ""
+    const rlt = String(oauth.rateLimitTier || "")
+    const tierMatch = rlt.match(/(\d+)x/)
+    if (tierMatch) {
+      tierSuffix = " " + tierMatch[1] + "x"
+    }
+    return basePlan + tierSuffix
+  }
+
+  function inactiveVaultHintResult(ctx, oauth) {
+    const result = {
+      plan: planFromOauth(ctx, oauth),
+      lines: [
+        ctx.line.badge({ label: "Status", text: VAULT_INACTIVE_REFRESH_HINT }),
+      ],
+    }
+    const identity = normalizeIdentityObject(ctx && ctx.account && ctx.account.identity)
+    if (identity) result.account = identity
+    return result
+  }
+
   function loadProbeCredentials(ctx, account) {
     if (!account || account.kind !== "vault") {
-      return { creds: loadCredentials(ctx), matchingVault: null }
+      return { creds: loadCredentials(ctx), inactiveVault: false, matchingVault: null }
     }
     const savedCreds = loadVaultCredentials(ctx, account, false)
     const liveCreds = loadCredentials(ctx, {
@@ -1207,15 +1201,13 @@
     const matching =
       account.matchesDefault === true ||
       (!!savedOauth && !!liveOauth && credentialsMatchDefault(savedOauth, liveOauth))
-    if (!matching) {
-      return { creds: savedCreds, matchingVault: null }
+    if (!matching || !liveCreds || !liveOauth) {
+      return { creds: savedCreds, inactiveVault: true, matchingVault: null }
     }
     return {
-      creds: liveCreds || savedCreds,
-      matchingVault: {
-        liveCreds: liveCreds || null,
-        withoutLive: !liveCreds,
-      },
+      creds: liveCreds,
+      inactiveVault: false,
+      matchingVault: { liveCreds: liveCreds },
     }
   }
 
@@ -1228,7 +1220,12 @@
       throw "Not logged in. Run `claude` to authenticate."
     }
     try {
-      return probeWithCredentials(ctx, account, creds, selection.matchingVault)
+      return probeWithCredentials(
+        ctx,
+        account,
+        creds,
+        selection.inactiveVault
+      )
     } finally {
       if (selection.matchingVault && selection.matchingVault.liveCreds) {
         syncMatchingVaultCredentials(
@@ -1240,17 +1237,16 @@
     }
   }
 
-  function probeWithCredentials(ctx, account, creds, matchingVault) {
-    const matchingVaultWithoutLive = !!(matchingVault && matchingVault.withoutLive)
-    const state = getProbeState(account)
+  function probeWithCredentials(ctx, account, creds, inactiveVault) {
     const nowMs = Date.now()
+    if (inactiveVault && isOauthTokenExpired(creds.oauth, nowMs)) {
+      ctx.host.log.info("saved login token expired; switch to this login to refresh")
+      return inactiveVaultHintResult(ctx, creds.oauth)
+    }
+    const state = getProbeState(account)
     let accessToken = creds.oauth.accessToken
     const homePath = getClaudeHomeOverride(ctx, account)
     const canFetchLiveUsage = hasProfileScope(creds)
-
-    if (matchingVaultWithoutLive && needsRefresh(ctx, creds.oauth, nowMs)) {
-      throw "Switch to this login to refresh"
-    }
 
     let data = null
     let lines = []
@@ -1268,6 +1264,12 @@
         // Rate-limit window has expired (or was never set).  Check whether we were
         // previously rate-limited so we can bypass the min-interval guard: a short
         // Retry-After (< 5 min) must not be swallowed by the normal poll throttle.
+        const prevState = inactiveVault
+          ? {
+              rateLimitedUntilMs: state.rateLimitedUntilMs,
+              lastUsageFetchMs: state.lastUsageFetchMs,
+            }
+          : null
         const wasRateLimited = state.rateLimitedUntilMs > 0
         state.rateLimitedUntilMs = 0
 
@@ -1281,7 +1283,7 @@
           )
         } else {
         // Proactively refresh if token is expired or about to expire
-        if (needsRefresh(ctx, creds.oauth, nowMs)) {
+        if (!inactiveVault && needsRefresh(ctx, creds.oauth, nowMs)) {
           ctx.host.log.info("token needs refresh (expired or expiring soon)")
           const refreshed = refreshToken(ctx, creds)
           if (refreshed) {
@@ -1308,8 +1310,10 @@
               }
             },
             refresh: () => {
-              if (matchingVaultWithoutLive) {
-                throw "Switch to this login to refresh"
+              if (inactiveVault) {
+                // Saved logins must never refresh their own tokens. Abort here;
+                // the auth failure is normalized to the switch-login hint below.
+                return null
               }
               ctx.host.log.info("usage returned 401, attempting refresh")
               didRefresh = true
@@ -1317,14 +1321,21 @@
             },
           })
         } catch (e) {
+          if (prevState) {
+            state.rateLimitedUntilMs = prevState.rateLimitedUntilMs
+            state.lastUsageFetchMs = prevState.lastUsageFetchMs
+          }
           if (typeof e === "string") throw e
           ctx.host.log.error("usage request failed: " + String(e))
           throw "Usage request failed. Check your connection."
         }
 
         if (ctx.util.isAuthStatus(resp.status)) {
-          if (matchingVaultWithoutLive) {
-            throw "Switch to this login to refresh"
+          if (inactiveVault) {
+            state.rateLimitedUntilMs = prevState.rateLimitedUntilMs
+            state.lastUsageFetchMs = prevState.lastUsageFetchMs
+            ctx.host.log.info("saved login token rejected; switch to this login to refresh")
+            return inactiveVaultHintResult(ctx, creds.oauth)
           }
           ctx.host.log.error("usage returned auth error after all retries: status=" + resp.status)
           throw "Token expired. Run `claude` to log in again."
@@ -1360,19 +1371,7 @@
       ctx.host.log.info("skipping live usage fetch for inference-only token")
     }
 
-    let plan = null
-    if (creds.oauth.subscriptionType) {
-      const basePlan = ctx.fmt.planLabel(creds.oauth.subscriptionType)
-      if (basePlan) {
-        let tierSuffix = ""
-        const rlt = String(creds.oauth.rateLimitTier || "")
-        const tierMatch = rlt.match(/(\d+)x/)
-        if (tierMatch) {
-          tierSuffix = " " + tierMatch[1] + "x"
-        }
-        plan = basePlan + tierSuffix
-      }
-    }
+    const plan = planFromOauth(ctx, creds.oauth)
 
     if (data) {
       if (data.five_hour && typeof data.five_hour.utilization === "number") {
@@ -1433,7 +1432,7 @@
     }
 
     const usageResult =
-      account && account.kind === "vault" && !matchingVault
+      account && account.kind === "vault" && inactiveVault
         ? { status: "runner_failed", data: null }
         : queryTokenUsage(ctx, homePath)
     if (usageResult.status === "ok") {

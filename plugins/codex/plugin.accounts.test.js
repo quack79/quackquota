@@ -97,23 +97,26 @@ describe("codex plugin accounts", () => {
     expect(ctxB.host.ccusage.query.mock.calls[0][0].homePath).toBe("~/.codex-other")
   })
 
-  it("probes vault auth from credentialsText and persists refresh through host accounts", async () => {
+  it("returns a switch hint for an expired inactive saved login without refreshing", async () => {
     const ctx = makeCtx()
-    const initialIdToken = makeJwt({ email: "initial@example.com", sub: "vault-sub" })
-    const refreshedIdToken = makeJwt({ email: "refreshed@example.com", sub: "vault-sub" })
+    const expiredAccessToken = makeJwt({ exp: Math.floor(Date.now() / 1000) - 60 })
     ctx.account = {
       id: "codex:cccccccc",
       providerId: "codex",
       kind: "vault",
       credentialsText: JSON.stringify({
         tokens: {
-          access_token: "old-vault-token",
+          access_token: expiredAccessToken,
           refresh_token: "vault-refresh",
           account_id: "vault-account",
-          id_token: initialIdToken,
         },
-        last_refresh: "2000-01-01T00:00:00.000Z",
+        last_refresh: recentRefresh(),
       }),
+      matchesDefault: false,
+      identity: {
+        key: "vault-sub:vault-account",
+        email: "vault@example.com",
+      },
     }
     ctx.host.accounts = {
       readSecret: vi.fn(),
@@ -123,19 +126,52 @@ describe("codex plugin accounts", () => {
     ctx.host.keychain.readGenericPassword.mockImplementation(() => {
       throw new Error("keychain should not be read for vault accounts")
     })
+    ctx.host.http.request.mockImplementation(() => {
+      throw new Error("unexpected HTTP request")
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.lines).toEqual([
+      { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+    ])
+    expect(result.account).toEqual({
+      key: "vault-sub:vault-account",
+      email: "vault@example.com",
+    })
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
+  })
+
+  it("probes a valid inactive saved login with its saved token without refreshing", async () => {
+    const ctx = makeCtx()
+    const savedAccessToken = makeJwt({ exp: Math.floor(Date.now() / 1000) + 60 })
+    const savedIdToken = makeJwt({ email: "saved@example.com", sub: "saved-sub" })
+    ctx.account = {
+      id: "codex:cdcdcdcd",
+      providerId: "codex",
+      kind: "vault",
+      credentialsText: JSON.stringify({
+        tokens: {
+          access_token: savedAccessToken,
+          refresh_token: "vault-refresh",
+          account_id: "vault-account",
+          id_token: savedIdToken,
+        },
+        last_refresh: "2000-01-01T00:00:00.000Z",
+      }),
+      matchesDefault: false,
+    }
+    ctx.host.accounts = {
+      readSecret: vi.fn(),
+      writeSecret: vi.fn(),
+    }
+    ctx.host.fs.writeText("~/.codex/auth.json", folderAuth("default-token", "default-account"))
     ctx.host.http.request.mockImplementation((opts) => {
-      if (String(opts.url).includes("oauth/token")) {
-        expect(String(opts.bodyText)).toContain("refresh_token=vault-refresh")
-        return {
-          status: 200,
-          headers: {},
-          bodyText: JSON.stringify({
-            access_token: "new-vault-token",
-            id_token: refreshedIdToken,
-          }),
-        }
-      }
-      expect(opts.headers.Authorization).toBe("Bearer new-vault-token")
+      expect(String(opts.url)).not.toContain("oauth/token")
+      expect(opts.headers.Authorization).toBe("Bearer " + savedAccessToken)
       expect(opts.headers["ChatGPT-Account-Id"]).toBe("vault-account")
       return usageResponse(33)
     })
@@ -145,24 +181,11 @@ describe("codex plugin accounts", () => {
 
     expect(result.lines.find((line) => line.label === "Session")?.used).toBe(33)
     expect(result.account).toEqual({
-      key: "vault-sub:vault-account",
-      email: "refreshed@example.com",
+      key: "saved-sub:vault-account",
+      email: "saved@example.com",
     })
-    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
-    expect(ctx.host.accounts.writeSecret).toHaveBeenCalledTimes(1)
-    const [accountId, storedText] = ctx.host.accounts.writeSecret.mock.calls[0]
-    expect(accountId).toBe("codex:cccccccc")
-    const stored = JSON.parse(storedText)
-    expect(stored).toEqual({
-      tokens: {
-        access_token: "new-vault-token",
-        refresh_token: "vault-refresh",
-        account_id: "vault-account",
-      },
-      last_refresh: expect.any(String),
-    })
-    expect(stored.tokens.id_token).toBeUndefined()
-    expect(JSON.parse(ctx.host.fs.readText("~/.codex/auth.json")).tokens.access_token).toBe("default-token")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
+    expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
   })
 
   it("keeps default account behavior unchanged when ctx.account is absent", async () => {
@@ -493,7 +516,7 @@ describe("codex plugin accounts", () => {
     })
   })
 
-  it("refuses to refresh a matching vault login when live default auth is missing", async () => {
+  it("returns a switch hint for a matching vault login when live default auth is missing", async () => {
     const ctx = makeCtx()
     ctx.account = {
       id: "codex:33333333",
@@ -512,12 +535,15 @@ describe("codex plugin accounts", () => {
     ctx.host.accounts = { readSecret: vi.fn(), writeSecret: vi.fn() }
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Switch to this login to refresh")
+    const result = plugin.probe(ctx)
+    expect(result.lines).toEqual([
+      { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+    ])
     expect(ctx.host.http.request).not.toHaveBeenCalled()
     expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
   })
 
-  it("does not refresh a matching vault on usage 401 when live default auth is missing", async () => {
+  it("returns a switch hint on usage 401 for a matching vault when live default auth is missing", async () => {
     const ctx = makeCtx()
     ctx.account = {
       id: "codex:44444444",
@@ -536,113 +562,118 @@ describe("codex plugin accounts", () => {
     ctx.host.accounts = { readSecret: vi.fn(), writeSecret: vi.fn() }
     ctx.host.http.request.mockImplementation((opts) => {
       expect(String(opts.url)).not.toContain("oauth/token")
+      expect(opts.headers.Authorization).toBe("Bearer vault-token")
       return { status: 401, headers: {}, bodyText: "" }
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Switch to this login to refresh")
+    const result = plugin.probe(ctx)
+    expect(result.lines).toEqual([
+      { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+    ])
     expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
     expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
   })
 
-  it("explains when a saved vault login was refreshed elsewhere", async () => {
+  it("returns a switch hint on usage 401 for a valid inactive saved login", async () => {
     const ctx = makeCtx()
     ctx.account = {
-      id: "codex:55555555",
+      id: "codex:45454545",
       providerId: "codex",
       kind: "vault",
       credentialsText: JSON.stringify({
         tokens: {
-          access_token: "old-vault-token",
+          access_token: "saved-vault-token",
           refresh_token: "vault-refresh",
           account_id: "vault-account",
         },
-        last_refresh: "2000-01-01T00:00:00.000Z",
+        last_refresh: recentRefresh(),
       }),
       matchesDefault: false,
     }
     ctx.host.accounts = { readSecret: vi.fn(), writeSecret: vi.fn() }
+    ctx.host.fs.writeText("~/.codex/auth.json", folderAuth("default-token", "default-account"))
     ctx.host.http.request.mockImplementation((opts) => {
-      if (String(opts.url).includes("oauth/token")) {
-        return {
-          status: 400,
-          headers: {},
-          bodyText: JSON.stringify({ error: { code: "refresh_token_reused" } }),
-        }
-      }
+      expect(String(opts.url)).not.toContain("oauth/token")
+      expect(opts.headers.Authorization).toBe("Bearer saved-vault-token")
+      expect(opts.headers["ChatGPT-Account-Id"]).toBe("vault-account")
       return { status: 401, headers: {}, bodyText: "" }
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow(
-      "This saved login was refreshed elsewhere. Save current login again."
-    )
+    const result = plugin.probe(ctx)
+    expect(result.lines).toEqual([
+      { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+    ])
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
     expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
   })
 
-  it("retries vault writes and keeps the original secret when refresh cannot be saved", async () => {
+  it("uses live tokens and syncs compact credentials after a saved login becomes live", async () => {
     const ctx = makeCtx()
-    const originalSecret = JSON.stringify({
-      tokens: {
-        access_token: "old-vault-token",
-        refresh_token: "vault-refresh",
-        account_id: "vault-account",
-      },
-      last_refresh: "2000-01-01T00:00:00.000Z",
-    })
+    const savedAccessToken = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
     ctx.account = {
-      id: "codex:66666666",
+      id: "codex:abababab",
       providerId: "codex",
       kind: "vault",
-      credentialsText: originalSecret,
+      credentialsText: JSON.stringify({
+        tokens: {
+          access_token: savedAccessToken,
+          refresh_token: "vault-refresh",
+          account_id: "vault-account",
+        },
+        last_refresh: recentRefresh(),
+      }),
       matchesDefault: false,
+      identity: {
+        key: "saved-sub:vault-account",
+        email: "saved@example.com",
+      },
     }
-    let storedSecret = originalSecret
-    let writeFailures = 2
-    const writeSecret = vi.fn((_id, text) => {
-      if (writeFailures > 0) {
-        writeFailures -= 1
-        throw new Error("keychain locked")
-      }
-      storedSecret = text
-    })
-    ctx.host.accounts = { readSecret: vi.fn(), writeSecret }
-    const refreshRequests = []
+    ctx.host.accounts = { readSecret: vi.fn(), writeSecret: vi.fn() }
     ctx.host.http.request.mockImplementation((opts) => {
-      if (String(opts.url).includes("oauth/token")) {
-        refreshRequests.push(String(opts.bodyText))
-        return {
-          status: 200,
-          headers: {},
-          bodyText: JSON.stringify({
-            access_token: "new-vault-token",
-            refresh_token: "new-vault-refresh",
-            id_token: makeJwt({ email: "new@example.com", sub: "vault-sub" }),
-          }),
-        }
+      expect(String(opts.url)).not.toContain("oauth/token")
+      if (opts.headers.Authorization === "Bearer " + savedAccessToken) {
+        expect(opts.headers["ChatGPT-Account-Id"]).toBe("vault-account")
+        return usageResponse(31)
       }
-      return usageResponse(12)
+      expect(opts.headers.Authorization).toBe("Bearer live-token")
+      expect(opts.headers["ChatGPT-Account-Id"]).toBe("live-account")
+      return usageResponse(32)
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Saved login could not be updated, save it again")
-    expect(writeSecret).toHaveBeenCalledTimes(2)
-    for (const call of writeSecret.mock.calls) {
-      const attempt = JSON.parse(call[1])
-      expect(attempt.tokens.access_token).toBe("new-vault-token")
-      expect(attempt.tokens.refresh_token).toBe("new-vault-refresh")
-      expect(attempt.tokens.id_token).toBeUndefined()
-    }
-    expect(storedSecret).toBe(originalSecret)
+    const first = plugin.probe(ctx)
+    expect(first.lines.find((line) => line.label === "Session")?.used).toBe(31)
+    expect(ctx.host.accounts.writeSecret).not.toHaveBeenCalled()
 
-    // The failed refresh never updated the store, so a later probe still uses
-    // the original refresh token.
-    const result = plugin.probe(ctx)
-    expect(result.lines.find((line) => line.label === "Session")?.used).toBe(12)
-    expect(refreshRequests).toHaveLength(2)
-    expect(refreshRequests[1]).toContain("refresh_token=vault-refresh")
-    expect(refreshRequests[1]).not.toContain("new-vault-refresh")
-    expect(JSON.parse(storedSecret).tokens.refresh_token).toBe("new-vault-refresh")
+    const liveLastRefresh = recentRefresh()
+    const liveIdToken = makeJwt({ email: "live@example.com", sub: "saved-sub" })
+    ctx.host.fs.writeText("~/.codex/auth.json", JSON.stringify({
+      tokens: {
+        access_token: "live-token",
+        refresh_token: "live-refresh",
+        account_id: "live-account",
+        id_token: liveIdToken,
+      },
+      last_refresh: liveLastRefresh,
+    }))
+    ctx.account.matchesDefault = true
+
+    const second = plugin.probe(ctx)
+    expect(second.lines.find((line) => line.label === "Session")?.used).toBe(32)
+    expect(ctx.host.accounts.writeSecret).toHaveBeenCalledTimes(1)
+    const [accountId, storedText] = ctx.host.accounts.writeSecret.mock.calls[0]
+    expect(accountId).toBe("codex:abababab")
+    expect(JSON.parse(storedText)).toEqual({
+      tokens: {
+        access_token: "live-token",
+        refresh_token: "live-refresh",
+        account_id: "live-account",
+      },
+      last_refresh: liveLastRefresh,
+    })
+    expect(JSON.parse(storedText).tokens.id_token).toBeUndefined()
   })
 
   it("uses valid live default auth for a matching vault and ignores sync failures", async () => {
