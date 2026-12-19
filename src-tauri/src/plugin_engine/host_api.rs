@@ -144,18 +144,34 @@ fn read_env_value_via_command(program: &str, args: &[&str]) -> Option<String> {
     sanitize_env_value(&stdout)
 }
 
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    value.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn current_macos_keychain_account_from_inputs(
+    user_env: Option<String>,
+    id_lookup: Option<String>,
+) -> String {
+    non_empty_trimmed(user_env)
+        .or_else(|| non_empty_trimmed(id_lookup))
+        .unwrap_or_else(|| "quotaquack-user".to_string())
+}
+
 fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> String {
-    user_env
-        .and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
-        .or_else(|| read_env_value_via_command("id", &["-un"]))
-        .unwrap_or_else(|| "quackquota-user".to_string())
+    let user = non_empty_trimmed(user_env);
+    let id_lookup = if user.is_some() {
+        None
+    } else {
+        read_env_value_via_command("id", &["-un"])
+    };
+    current_macos_keychain_account_from_inputs(user, id_lookup)
 }
 
 fn current_macos_keychain_account() -> String {
@@ -3692,6 +3708,22 @@ mod tests {
         assert_eq!(
             current_macos_keychain_account_from_user_env(Some("quackquota-test-user".to_string())),
             "quackquota-test-user"
+        );
+    }
+
+    #[test]
+    fn current_macos_keychain_account_falls_back_to_legacy_user_without_user_or_id() {
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(None, None),
+            "quotaquack-user"
+        );
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(Some(String::new()), None),
+            "quotaquack-user"
+        );
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(Some("   ".to_string()), None),
+            "quotaquack-user"
         );
     }
 

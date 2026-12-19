@@ -32,11 +32,12 @@ The app **auto‑updates** itself, and can **start on login** (Settings → *Sta
 
 ### Upgrading from QuotaQuack or OpenUsage for Windows
 
-QuackQuota installs as a new app next to the old one (new name, new install folder, new app ID `com.quack79.quackquota`). On its first start it copies your old settings, provider order, cached usage and plugin data from `%APPDATA%\com.quack79.quotaquack` (or, if you never installed QuotaQuack, from `%APPDATA%\com.mesomya.openusage`) into its own folder, so nothing needs setting up again. The old folder is left untouched.
+QuackQuota has its own install folder and app ID `com.quack79.quackquota`. If **QuotaQuack** is installed, installing QuackQuota — manually or through QuotaQuack's auto‑update — automatically removes the old QuotaQuack install, its Start Menu and desktop shortcuts, and its *Settings → Apps* entry. The old app data folder `%APPDATA%\com.quack79.quotaquack` is left untouched for the first‑start migration: QuackQuota copies your old settings, provider order, cached usage and plugin data from it (or, if you never installed QuotaQuack, from `%APPDATA%\com.mesomya.openusage`) into its own folder, so nothing needs setting up again.
 
-- If *Start on login* was on, QuackQuota takes it over and removes the old QuotaQuack (or OpenUsage) start‑up entry, so only one app starts.
+- If *Start on login* was on, QuackQuota takes it over and the old QuotaQuack (or OpenUsage) start‑up entry is removed, so only one app starts.
 - A proxy config in `~/.quackquota/config.json` is preferred; if it does not exist, a pre-rename `~/.quotaquack/config.json` or `~/.openusage/config.json` is still read.
-- Once QuackQuota works, uninstall **QuotaQuack** (or **OpenUsage**) from *Settings → Apps*. You can then delete `%APPDATA%\com.quack79.quotaquack` (or `%APPDATA%\com.mesomya.openusage`) if you like.
+- Once QuackQuota works, you can delete the untouched `%APPDATA%\com.quack79.quotaquack` folder if you like.
+- If you also had **OpenUsage** for Windows installed, it is left alone — uninstall **OpenUsage** from *Settings → Apps* and delete `%APPDATA%\com.mesomya.openusage` once you no longer need it.
 
 ## What it does
 

@@ -659,24 +659,9 @@ fn migrate_from_legacy(app_handle: &tauri::AppHandle) {
                 files,
                 plugin_engine::host_api::redact_log_message(&from.display().to_string())
             );
-            // If the user had "start on login" on, QuackQuota takes it over
-            // (the autostart reconcile step registers it), so drop the old
-            // QuotaQuack/OpenUsage entries rather than launching both apps at
-            // sign-in.
-            #[cfg(target_os = "windows")]
-            {
-                let start_on_login = std::fs::read_to_string(app_data_dir.join("settings.json"))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    .and_then(|v| v.get("startOnLogin").and_then(|b| b.as_bool()))
-                    .unwrap_or(false);
-                if start_on_login {
-                    legacy_migration::remove_legacy_autostart_entries();
-                }
-            }
         }
         Ok(outcome) => log::debug!("migration: {:?}", outcome),
-        Err(e) => log::warn!("migration from OpenUsage failed: {}", e),
+        Err(e) => log::warn!("migration from QuotaQuack/OpenUsage failed: {}", e),
     }
 }
 
@@ -857,6 +842,10 @@ pub fn run() {
             // scripts are suspended — so without this a user who enables it and
             // never opens the panel, or who changes it out-of-band via Windows
             // Settings, would have a registry state that doesn't match the setting.
+            // This also retries the QuotaQuack/OpenUsage Run-entry handoff on
+            // every launch, independent of the data migration marker: the new
+            // Run value must be registered and confirmed first, then legacy
+            // entries are removed.
             #[cfg(target_os = "windows")]
             {
                 use tauri_plugin_autostart::ManagerExt;
@@ -870,18 +859,52 @@ pub fn run() {
                     .unwrap_or(false);
                 let manager = app.autolaunch();
                 match manager.is_enabled() {
-                    Ok(is_enabled) if is_enabled != want_autostart => {
-                        let result = if want_autostart {
-                            manager.enable()
-                        } else {
-                            manager.disable()
-                        };
-                        match result {
-                            Ok(()) => log::info!("autostart reconciled to {}", want_autostart),
-                            Err(e) => log::warn!("autostart reconcile failed: {}", e),
+                    Ok(is_enabled) => {
+                        if want_autostart {
+                            let outcome = legacy_migration::handoff_start_on_login(
+                                true,
+                                || {
+                                    if is_enabled {
+                                        return true;
+                                    }
+                                    match manager.enable() {
+                                        Ok(()) => {
+                                            log::info!("autostart registered");
+                                            true
+                                        }
+                                        Err(e) => {
+                                            log::warn!("autostart registration failed: {}", e);
+                                            false
+                                        }
+                                    }
+                                },
+                                || {
+                                    legacy_migration::new_autostart_value_confirmed(
+                                        "QuackQuota",
+                                        "QuackQuota.exe",
+                                    )
+                                },
+                                || legacy_migration::remove_legacy_autostart_entries(),
+                            );
+                            match outcome {
+                                legacy_migration::StartOnLoginHandoff::LegacyCleaned => log::info!(
+                                    "autostart confirmed; legacy start-on-login cleanup attempted"
+                                ),
+                                legacy_migration::StartOnLoginHandoff::RegistrationFailed => log::warn!(
+                                    "autostart not registered; keeping legacy start-on-login entries for retry"
+                                ),
+                                legacy_migration::StartOnLoginHandoff::ConfirmationFailed => log::warn!(
+                                    "autostart Run value not confirmed; keeping legacy start-on-login entries for retry"
+                                ),
+                                legacy_migration::StartOnLoginHandoff::Disabled => {}
+                            }
+                        } else if is_enabled {
+                            match manager.disable() {
+                                Ok(()) => log::info!("autostart reconciled to false"),
+                                Err(e) => log::warn!("autostart reconcile failed: {}", e),
+                            }
                         }
                     }
-                    Ok(_) => {}
                     Err(e) => log::warn!("autostart is_enabled check failed: {}", e),
                 }
             }
