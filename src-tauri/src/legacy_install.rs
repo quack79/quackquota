@@ -29,17 +29,22 @@ fn not_installed() -> LegacyQuotaQuackInstall {
 
 /// Reports whether a legacy QuotaQuack install is still present.
 #[tauri::command]
-pub fn get_legacy_quotaquack_install() -> LegacyQuotaQuackInstall {
-    detect_legacy_quotaquack_install()
+pub async fn get_legacy_quotaquack_install() -> LegacyQuotaQuackInstall {
+    match tauri::async_runtime::spawn_blocking(detect_legacy_quotaquack_install).await {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!("legacy install: detection task failed: {}", error);
+            not_installed()
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn detect_legacy_quotaquack_install() -> LegacyQuotaQuackInstall {
-    for root in REGISTRY_ROOTS {
-        let Some(stdout) = query_legacy_uninstall(root) else {
+    for root_label in REGISTRY_ROOTS {
+        let Some(entry) = read_legacy_uninstall_entry(root_label) else {
             continue;
         };
-        let entry = parse_legacy_uninstall_entry(&stdout);
         let result = evaluate_legacy_install(&entry, |path| std::path::Path::new(path).is_file());
         if result.installed {
             return result;
@@ -60,6 +65,9 @@ const LEGACY_DISPLAY_NAME: &str = "QuotaQuack";
 const LEGACY_UNINSTALL_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\QuotaQuack";
 
+#[cfg(any(target_os = "windows", test))]
+const LEGACY_EXECUTABLE_NAME: &str = "quotaquack.exe";
+
 /// User installs take precedence over machine-wide installs.
 #[cfg(any(target_os = "windows", test))]
 const REGISTRY_ROOTS: [&str; 2] = ["HKCU", "HKLM"];
@@ -69,6 +77,45 @@ fn registry_key_for(root: &str) -> String {
     format!(r"{root}\{LEGACY_UNINSTALL_KEY}")
 }
 
+#[cfg(target_os = "windows")]
+fn registry_root(label: &str) -> Option<&'static windows_registry::Key> {
+    match label {
+        "HKCU" => Some(windows_registry::CURRENT_USER),
+        "HKLM" => Some(windows_registry::LOCAL_MACHINE),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_registry_string(key: &windows_registry::Key, name: &str) -> Option<String> {
+    key.get_string(name).ok()
+}
+
+/// Reads the legacy uninstall entry from one registry root, returning `None`
+/// when the key is absent. Missing individual values map to `None`.
+#[cfg(target_os = "windows")]
+fn read_legacy_uninstall_entry(root_label: &str) -> Option<LegacyUninstallEntry> {
+    let root = registry_root(root_label)?;
+    let key = match root.open(LEGACY_UNINSTALL_KEY) {
+        Ok(key) => key,
+        Err(error) => {
+            log::debug!(
+                "legacy install: {} key {} unavailable: {}",
+                root_label,
+                registry_key_for(root_label),
+                error
+            );
+            return None;
+        }
+    };
+    Some(LegacyUninstallEntry {
+        display_name: read_registry_string(&key, "DisplayName"),
+        display_version: read_registry_string(&key, "DisplayVersion"),
+        install_location: read_registry_string(&key, "InstallLocation"),
+        uninstall_string: read_registry_string(&key, "UninstallString"),
+    })
+}
+
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct LegacyUninstallEntry {
@@ -76,59 +123,6 @@ struct LegacyUninstallEntry {
     display_version: Option<String>,
     install_location: Option<String>,
     uninstall_string: Option<String>,
-}
-
-/// Splits the first whitespace-delimited token from `input`, trimming leading
-/// whitespace. Returns the token and the remaining text (which may be empty).
-#[cfg(any(target_os = "windows", test))]
-fn take_token(input: &str) -> Option<(&str, &str)> {
-    let input = input.trim_start();
-    if input.is_empty() {
-        return None;
-    }
-    match input.find(|c: char| c.is_whitespace()) {
-        Some(index) => Some((&input[..index], &input[index..])),
-        None => Some((input, "")),
-    }
-}
-
-/// Parses one value row from `reg query` output:
-/// `<name> <REG_SZ|REG_EXPAND_SZ> <data>`. Header, blank and error rows yield
-/// `None`.
-#[cfg(any(target_os = "windows", test))]
-fn parse_reg_value_line(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with("HKEY_") {
-        return None;
-    }
-    let (name, rest) = take_token(trimmed)?;
-    let (kind, data) = take_token(rest)?;
-    if !kind.eq_ignore_ascii_case("REG_SZ") && !kind.eq_ignore_ascii_case("REG_EXPAND_SZ") {
-        return None;
-    }
-    Some((name, data.trim()))
-}
-
-/// Extracts the legacy uninstall entry fields from `reg query` stdout.
-/// Unknown values, headers, blank lines and error text are ignored.
-#[cfg(any(target_os = "windows", test))]
-fn parse_legacy_uninstall_entry(stdout: &str) -> LegacyUninstallEntry {
-    let mut entry = LegacyUninstallEntry::default();
-    for line in stdout.lines() {
-        let Some((name, data)) = parse_reg_value_line(line) else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("DisplayName") {
-            entry.display_name = Some(data.to_string());
-        } else if name.eq_ignore_ascii_case("DisplayVersion") {
-            entry.display_version = Some(data.to_string());
-        } else if name.eq_ignore_ascii_case("InstallLocation") {
-            entry.install_location = Some(data.to_string());
-        } else if name.eq_ignore_ascii_case("UninstallString") {
-            entry.uninstall_string = Some(data.to_string());
-        }
-    }
-    entry
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -260,7 +254,7 @@ fn join_windows_path(folder: &str, name: &str) -> String {
 
 /// Decides whether a parsed uninstall entry represents a verified legacy
 /// QuotaQuack install. `exe_exists` receives the candidate
-/// `<install folder>\QuotaQuack.exe` path.
+/// `<install folder>\quotaquack.exe` path.
 #[cfg(any(target_os = "windows", test))]
 fn evaluate_legacy_install<F>(
     entry: &LegacyUninstallEntry,
@@ -275,7 +269,7 @@ where
     let Some(folder) = resolve_install_folder(entry) else {
         return not_installed();
     };
-    let executable_path = join_windows_path(&folder, "QuotaQuack.exe");
+    let executable_path = join_windows_path(&folder, LEGACY_EXECUTABLE_NAME);
     if !exe_exists(&executable_path) {
         return not_installed();
     }
@@ -291,49 +285,9 @@ where
     }
 }
 
-#[cfg(target_os = "windows")]
-fn query_legacy_uninstall(root: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let key = registry_key_for(root);
-    match Command::new("reg")
-        .args(["query", &key])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            Some(String::from_utf8_lossy(&output.stdout).into_owned())
-        }
-        Ok(output) => {
-            log::debug!(
-                "legacy install: reg query {} exited with {}",
-                key,
-                output.status
-            );
-            None
-        }
-        Err(error) => {
-            log::warn!("legacy install: reg query {} failed: {}", key, error);
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const VALID_STDOUT: &str = concat!(
-        "\r\n",
-        "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuotaQuack\r\n",
-        "    DisplayName    REG_SZ    QuotaQuack\r\n",
-        "    Publisher    REG_SZ    Quack\r\n",
-        "    DisplayVersion    REG_SZ    0.6.38\r\n",
-        "    InstallLocation    REG_SZ    C:\\Users\\Me\\AppData\\Local\\QuotaQuack\r\n",
-        "    UninstallString    REG_SZ    \"C:\\Users\\Me\\AppData\\Local\\QuotaQuack\\uninstall.exe\" /S\r\n",
-    );
 
     fn entry(display_name: Option<&str>) -> LegacyUninstallEntry {
         LegacyUninstallEntry {
@@ -345,35 +299,15 @@ mod tests {
     }
 
     #[test]
-    fn parser_extracts_values_and_ignores_noise() {
-        let stdout = concat!(
-            "\r\n",
-            "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuotaQuack\r\n",
-            "    DisplayName    REG_SZ    QuotaQuack\r\n",
-            "    DisplayVersion    REG_SZ    0.6.38\r\n",
-            "    InstallLocation    REG_SZ    C:\\Legacy\\QuotaQuack\r\n",
-            "    UninstallString    REG_EXPAND_SZ    C:\\Legacy\\QuotaQuack\\uninstall.exe\r\n",
-            "    Unrelated    REG_DWORD    1\r\n",
-            "ERROR: The system was unable to find the specified registry key or value.\r\n",
-            "    DisplayName    REG_DWORD    Wrong\r\n",
-            "garbage line without a type\r\n",
-        );
-        let parsed = parse_legacy_uninstall_entry(stdout);
-        assert_eq!(parsed.display_name.as_deref(), Some("QuotaQuack"));
-        assert_eq!(parsed.display_version.as_deref(), Some("0.6.38"));
-        assert_eq!(
-            parsed.install_location.as_deref(),
-            Some(r"C:\Legacy\QuotaQuack")
-        );
-        assert_eq!(
-            parsed.uninstall_string.as_deref(),
-            Some(r"C:\Legacy\QuotaQuack\uninstall.exe")
-        );
-    }
-
-    #[test]
     fn valid_entry_with_existing_exe_reports_installed_and_version() {
-        let parsed = parse_legacy_uninstall_entry(VALID_STDOUT);
+        let parsed = LegacyUninstallEntry {
+            display_name: Some("QuotaQuack".to_string()),
+            display_version: Some("0.6.38".to_string()),
+            install_location: Some(r"C:\Users\Me\AppData\Local\QuotaQuack".to_string()),
+            uninstall_string: Some(
+                r#""C:\Users\Me\AppData\Local\QuotaQuack\uninstall.exe" /S"#.to_string(),
+            ),
+        };
         let mut checked = None;
         let result = evaluate_legacy_install(&parsed, |path| {
             checked = Some(path.to_string());
@@ -381,7 +315,7 @@ mod tests {
         });
         assert_eq!(
             checked.as_deref(),
-            Some(r"C:\Users\Me\AppData\Local\QuotaQuack\QuotaQuack.exe")
+            Some(r"C:\Users\Me\AppData\Local\QuotaQuack\quotaquack.exe")
         );
         assert!(result.installed);
         assert_eq!(result.display_version.as_deref(), Some("0.6.38"));
@@ -407,10 +341,31 @@ mod tests {
     #[test]
     fn missing_executable_is_not_installed() {
         let result = evaluate_legacy_install(&entry(Some("QuotaQuack")), |path| {
-            assert_eq!(path, r"C:\Legacy\QuotaQuack\QuotaQuack.exe");
+            assert_eq!(path, r"C:\Legacy\QuotaQuack\quotaquack.exe");
             false
         });
         assert_eq!(result, not_installed());
+    }
+
+    #[test]
+    fn non_ascii_install_folder_checks_exact_unicode_executable_path() {
+        let parsed = LegacyUninstallEntry {
+            display_name: Some("QuotaQuack".to_string()),
+            display_version: Some("0.6.38".to_string()),
+            install_location: Some(r"C:\Users\José\AppData\Local\QuotaQuack".to_string()),
+            uninstall_string: None,
+        };
+        let mut checked = None;
+        let result = evaluate_legacy_install(&parsed, |path| {
+            checked = Some(path.to_string());
+            true
+        });
+        assert_eq!(
+            checked.as_deref(),
+            Some(r"C:\Users\José\AppData\Local\QuotaQuack\quotaquack.exe")
+        );
+        assert!(result.installed);
+        assert_eq!(result.display_version.as_deref(), Some("0.6.38"));
     }
 
     #[test]
@@ -425,7 +380,7 @@ mod tests {
         assert!(result.installed);
         assert_eq!(
             checked.as_deref(),
-            Some(r"C:\Legacy\QuotaQuack\QuotaQuack.exe")
+            Some(r"C:\Legacy\QuotaQuack\quotaquack.exe")
         );
     }
 
@@ -443,7 +398,7 @@ mod tests {
         assert!(result.installed);
         assert_eq!(
             checked.as_deref(),
-            Some(r"C:\Program Files\QuotaQuack\QuotaQuack.exe")
+            Some(r"C:\Program Files\QuotaQuack\quotaquack.exe")
         );
     }
 
@@ -460,7 +415,7 @@ mod tests {
         assert!(result.installed);
         assert_eq!(
             checked.as_deref(),
-            Some(r"C:\Program Files\QuotaQuack\QuotaQuack.exe")
+            Some(r"C:\Program Files\QuotaQuack\quotaquack.exe")
         );
     }
 
@@ -563,7 +518,7 @@ mod tests {
     fn non_windows_command_reports_not_installed() {
         #[cfg(not(target_os = "windows"))]
         assert_eq!(
-            get_legacy_quotaquack_install(),
+            tauri::async_runtime::block_on(get_legacy_quotaquack_install()),
             LegacyQuotaQuackInstall {
                 installed: false,
                 display_version: None,

@@ -66,12 +66,12 @@ export function LegacyInstallNotice() {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-1/2 z-50 flex w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg"
+      className="mt-2 flex w-full flex-col gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-sm text-popover-foreground"
     >
-      <p className="min-w-0 flex-1">
+      <p className="min-w-0">
         QuotaQuack is still installed. QuackQuota has replaced it and copied your settings, so you can remove the old app.
       </p>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex flex-wrap items-center justify-end gap-1">
         <Button
           type="button"
           variant="outline"

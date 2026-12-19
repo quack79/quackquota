@@ -58,6 +58,9 @@ sha2 = "0.11"
 # Persist manually entered provider keys in the OS credential store.
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6.1"
+
 # macOS-only. The menu-bar panel uses tauri-nspanel (an NSPanel wrapper); on
 # Windows/Linux the panel is a regular always-on-top borderless WebviewWindow
 # instead (see src/panel.rs). objc2* back the App Nap / WebKit tweaks.

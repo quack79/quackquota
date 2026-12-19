@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef } from "react"
 import { useShallow } from "zustand/react/shallow"
 import { AppShell } from "@/components/app/app-shell"
-import { LegacyInstallNotice } from "@/components/legacy-install-notice"
 import { useAppPluginViews } from "@/hooks/app/use-app-plugin-views"
 import { useProbe } from "@/hooks/app/use-probe"
 import { useSettingsBootstrap } from "@/hooks/app/use-settings-bootstrap"
@@ -241,36 +240,33 @@ function App() {
   )
 
   return (
-    <>
-      <AppShell
-        onRefreshAll={handleRefreshAll}
-        navPlugins={navPlugins}
-        displayPlugins={displayPlugins}
-        settingsPlugins={settingsPlugins}
-        autoUpdateNextAt={autoUpdateNextAt}
-        selectedPlugin={selectedPlugin}
-        onPluginContextAction={handlePluginContextAction}
-        isPluginRefreshAvailable={isPluginRefreshAvailable}
-        onNavReorder={handleReorder}
-        appContentProps={{
-          onRetryPlugin: handleRetryPlugin,
-          onReorder: handleReorder,
-          onToggle: handleToggle,
-          onAutoUpdateIntervalChange: handleAutoUpdateIntervalChange,
-          onThemeModeChange: handleThemeModeChange,
-          onDisplayModeChange: handleDisplayModeChange,
-          onResetTimerDisplayModeChange: handleResetTimerDisplayModeChange,
-          onResetTimerDisplayModeToggle: handleResetTimerDisplayModeToggle,
-          onTimeFormatModeChange: handleTimeFormatModeChange,
-          onMenubarIconStyleChange: handleMenubarIconStyleChange,
-          onMenubarMetricChange: handleMenubarMetricChange,
-          traySettingsPreview,
-          onGlobalShortcutChange: handleGlobalShortcutChange,
-          onStartOnLoginChange: handleStartOnLoginChange,
-        }}
-      />
-      <LegacyInstallNotice />
-    </>
+    <AppShell
+      onRefreshAll={handleRefreshAll}
+      navPlugins={navPlugins}
+      displayPlugins={displayPlugins}
+      settingsPlugins={settingsPlugins}
+      autoUpdateNextAt={autoUpdateNextAt}
+      selectedPlugin={selectedPlugin}
+      onPluginContextAction={handlePluginContextAction}
+      isPluginRefreshAvailable={isPluginRefreshAvailable}
+      onNavReorder={handleReorder}
+      appContentProps={{
+        onRetryPlugin: handleRetryPlugin,
+        onReorder: handleReorder,
+        onToggle: handleToggle,
+        onAutoUpdateIntervalChange: handleAutoUpdateIntervalChange,
+        onThemeModeChange: handleThemeModeChange,
+        onDisplayModeChange: handleDisplayModeChange,
+        onResetTimerDisplayModeChange: handleResetTimerDisplayModeChange,
+        onResetTimerDisplayModeToggle: handleResetTimerDisplayModeToggle,
+        onTimeFormatModeChange: handleTimeFormatModeChange,
+        onMenubarIconStyleChange: handleMenubarIconStyleChange,
+        onMenubarMetricChange: handleMenubarMetricChange,
+        traySettingsPreview,
+        onGlobalShortcutChange: handleGlobalShortcutChange,
+        onStartOnLoginChange: handleStartOnLoginChange,
+      }}
+    />
   )
 }
 
