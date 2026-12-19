@@ -41,6 +41,7 @@ const LEGACY_TRAY_SHOW_PERCENTAGE_KEY = "trayShowPercentage";
 const GLOBAL_SHORTCUT_KEY = "globalShortcut";
 const START_ON_LOGIN_KEY = "startOnLogin";
 const RETIREMENT_NOTICE_DISMISSED_AT_KEY = "retirementNoticeDismissedAt";
+const LEGACY_QUOTAQUACK_NOTICE_DISMISSED_KEY = "legacyQuotaQuackNoticeDismissed";
 
 // How long a dismissal lasts before the retirement notice is shown again (7 days).
 export const RETIREMENT_NOTICE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -437,4 +438,13 @@ export function shouldShowRetirementNotice(
   // invalid; show the notice instead of hiding it indefinitely.
   if (dismissedAt > now) return true;
   return now - dismissedAt >= RETIREMENT_NOTICE_INTERVAL_MS;
+}
+
+export async function loadLegacyQuotaQuackNoticeDismissed(): Promise<boolean> {
+  return await store.get<unknown>(LEGACY_QUOTAQUACK_NOTICE_DISMISSED_KEY) === true;
+}
+
+export async function saveLegacyQuotaQuackNoticeDismissed(): Promise<void> {
+  await store.set(LEGACY_QUOTAQUACK_NOTICE_DISMISSED_KEY, true);
+  await store.save();
 }

@@ -2,6 +2,7 @@
 mod app_nap;
 mod autostart_handoff;
 mod config;
+mod legacy_install;
 mod legacy_migration;
 mod local_http_api;
 mod log_path;
@@ -745,6 +746,7 @@ pub fn run() {
             list_plugins,
             get_cached_usage,
             get_log_path,
+            legacy_install::get_legacy_quotaquack_install,
             provider_credentials::has_provider_api_key,
             provider_credentials::set_provider_api_key,
             provider_credentials::delete_provider_api_key,
