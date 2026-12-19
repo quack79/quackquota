@@ -11,7 +11,10 @@ type UseProbeRefreshActionsArgs = {
   resetAutoUpdateSchedule: () => void
   setLoadingForPlugins: (ids: string[], clearData?: boolean) => void
   setErrorForPlugins: (ids: string[], error: string) => void
-  startBatch: (pluginIds?: string[]) => Promise<string[] | undefined>
+  startBatch: (
+    pluginIds?: string[],
+    accountIds?: string[]
+  ) => Promise<string[] | undefined>
 }
 
 export function useProbeRefreshActions({
@@ -24,14 +27,20 @@ export function useProbeRefreshActions({
   startBatch,
 }: UseProbeRefreshActionsArgs) {
   const startManualRefresh = useCallback(
-    (ids: string[], errorMessage: string, credentialsChanged = false) => {
+    (
+      ids: string[],
+      errorMessage: string,
+      credentialsChanged = false,
+      asAccounts = false
+    ) => {
       for (const id of ids) {
         manualRefreshIdsRef.current.add(id)
       }
 
       if (credentialsChanged) setLoadingForPlugins(ids, true)
       else setLoadingForPlugins(ids)
-      startBatch(ids).catch((error) => {
+      const batch = asAccounts ? startBatch(undefined, ids) : startBatch(ids)
+      batch.catch((error) => {
         for (const id of ids) {
           manualRefreshIdsRef.current.delete(id)
         }
@@ -55,7 +64,7 @@ export function useProbeRefreshActions({
       if (!eligibility.eligible) return
 
       resetAutoUpdateSchedule()
-      startManualRefresh([id], "Failed to retry plugin:", credentialsChanged)
+      startManualRefresh([id], "Failed to retry plugin:", credentialsChanged, true)
     },
     [manualRefreshIdsRef, pluginStatesRef, resetAutoUpdateSchedule, startManualRefresh]
   )

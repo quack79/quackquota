@@ -455,3 +455,83 @@ describe("ProviderDetailPage", () => {
     expect(screen.getByText(/No reading yet\./)).toBeInTheDocument()
   })
 })
+
+describe("ProviderDetailPage account tabs", () => {
+  function accountRow(
+    accountKey: string,
+    label: string,
+    used: number
+  ): DisplayPluginState {
+    const row = createPlugin({
+      id: "claude",
+      name: "Claude",
+      dataLines: [
+        {
+          type: "progress",
+          label: "Session",
+          used,
+          limit: 100,
+          format: { kind: "percent" },
+          resetsAt: isoFromNow(3600_000),
+        },
+      ],
+      primaryCandidates: ["Session"],
+    })
+    return {
+      ...row,
+      accountKey,
+      account: {
+        id: accountKey,
+        providerId: "claude",
+        kind: accountKey === "claude" ? "default" : "folder",
+        displayLabel: label,
+        enabled: true,
+      },
+      data: row.data
+        ? {
+            ...row.data,
+            ...(accountKey === "claude"
+              ? {}
+              : { accountId: accountKey, accountLabel: label }),
+          }
+        : null,
+    }
+  }
+
+  it("renders account tabs for sibling accounts and switches accounts", async () => {
+    const onSelectAccount = vi.fn()
+    const defaultRow = accountRow("claude", "Current login", 40)
+    const workRow = accountRow("claude:abcd1234", "Work", 80)
+
+    render(
+      <ProviderDetailPage
+        {...createProps({
+          plugin: workRow,
+          accounts: [defaultRow, workRow],
+          onSelectAccount,
+        })}
+      />
+    )
+
+    const tablist = screen.getByRole("tablist", { name: "Claude accounts" })
+    expect(tablist).toBeInTheDocument()
+    const tabs = screen.getAllByRole("tab")
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Current login", "Work"])
+    expect(tabs[0]).toHaveAttribute("aria-selected", "false")
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("20% left")).toBeInTheDocument()
+
+    await userEvent.click(tabs[0]!)
+    expect(onSelectAccount).toHaveBeenCalledWith("claude")
+  })
+
+  it("does not render account tabs for a single account", () => {
+    const defaultRow = accountRow("claude", "Current login", 40)
+    render(
+      <ProviderDetailPage
+        {...createProps({ plugin: defaultRow, accounts: [defaultRow] })}
+      />
+    )
+    expect(screen.queryByRole("tablist")).toBeNull()
+  })
+})

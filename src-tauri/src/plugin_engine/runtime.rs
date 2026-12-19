@@ -1,9 +1,10 @@
+use crate::accounts::{AccountIdentity, AccountKind, CapturedAccount, DiscoveredAccount, ProbeAccount};
 use crate::plugin_engine::host_api;
 use crate::plugin_engine::manifest::LoadedPlugin;
 use rquickjs::{Array, Context, Ctx, Error, Object, Promise, Runtime, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -87,50 +88,87 @@ pub struct PluginOutput {
     pub plan: Option<String>,
     pub lines: Vec<MetricLine>,
     pub icon_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_identity: Option<AccountIdentity>,
 }
 
-pub fn run_probe(plugin: &LoadedPlugin, app_data_dir: &PathBuf, app_version: &str) -> PluginOutput {
+pub fn run_probe(plugin: &LoadedPlugin, app_data_dir: &Path, app_version: &str) -> PluginOutput {
     // Serialize concurrent probes of the same provider (background loop vs panel
     // batch) so token-rotating providers can't double-refresh / race the write.
     let lock = probe_lock_for(&plugin.manifest.id);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    run_probe_with_timeout(
+    run_probe_with_account_timeout(
         plugin,
         app_data_dir,
         app_version,
         Duration::from_secs(PROBE_TIMEOUT_SECS),
+        None,
     )
 }
 
+/// Extra-account probe entry point. Serialized per account id (which is also
+/// the cache key) so two workers can't race the same account's auth files.
+pub fn run_probe_for_account(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+    account: &ProbeAccount,
+) -> PluginOutput {
+    let lock = probe_lock_for(&account.id);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    run_probe_with_account_timeout(
+        plugin,
+        app_data_dir,
+        app_version,
+        Duration::from_secs(PROBE_TIMEOUT_SECS),
+        Some(account),
+    )
+}
+
+#[cfg(test)]
 fn run_probe_with_timeout(
     plugin: &LoadedPlugin,
-    app_data_dir: &PathBuf,
+    app_data_dir: &Path,
     app_version: &str,
     timeout: Duration,
 ) -> PluginOutput {
-    let fallback = error_output(plugin, "runtime error".to_string());
+    run_probe_with_account_timeout(plugin, app_data_dir, app_version, timeout, None)
+}
+
+fn run_probe_with_account_timeout(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+    timeout: Duration,
+    injected_account: Option<&ProbeAccount>,
+) -> PluginOutput {
     let timeout_message = probe_timeout_message(timeout);
     let deadline_at = Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(Instant::now);
     let deadline = host_api::ProbeDeadline::at(deadline_at);
+    let fail = |message: String| error_output_for(plugin, message, injected_account);
 
     let rt = match Runtime::new() {
         Ok(rt) => rt,
-        Err(_) => return fallback,
+        Err(_) => return fail("runtime error".to_string()),
     };
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
 
     let ctx = match Context::full(&rt) {
         Ok(ctx) => ctx,
-        Err(_) => return fallback,
+        Err(_) => return fail("runtime error".to_string()),
     };
 
     let plugin_id = plugin.manifest.id.clone();
     let display_name = plugin.manifest.name.clone();
     let entry_script = plugin.entry_script.clone();
     let icon_url = plugin.icon_data_url.clone();
-    let app_data = app_data_dir.clone();
+    let app_data = app_data_dir.to_path_buf();
 
     ctx.with(|ctx| {
         if host_api::inject_host_api_with_deadline(
@@ -143,51 +181,59 @@ fn run_probe_with_timeout(
         .is_err()
         {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "host api injection failed".to_string());
+            return fail("host api injection failed".to_string());
+        }
+        if let Some(account) = injected_account
+            && inject_probe_account(&ctx, account).is_err()
+        {
+            if deadline.has_elapsed() {
+                return fail(timeout_message.clone());
+            }
+            return fail("account context injection failed".to_string());
         }
         if host_api::patch_http_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "http wrapper patch failed".to_string());
+            return fail("http wrapper patch failed".to_string());
         }
         if host_api::patch_ls_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "ls wrapper patch failed".to_string());
+            return fail("ls wrapper patch failed".to_string());
         }
         if host_api::patch_ccusage_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "ccusage wrapper patch failed".to_string());
+            return fail("ccusage wrapper patch failed".to_string());
         }
         if host_api::inject_utils(&ctx).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "utils injection failed".to_string());
+            return fail("utils injection failed".to_string());
         }
 
         if ctx.eval::<(), _>(entry_script.as_bytes()).is_err() {
             if deadline.has_elapsed() {
-                return error_output(plugin, timeout_message.clone());
+                return fail(timeout_message.clone());
             }
-            return error_output(plugin, "script eval failed".to_string());
+            return fail("script eval failed".to_string());
         }
 
         let globals = ctx.globals();
         let plugin_obj: Object = match globals.get("__openusage_plugin") {
             Ok(obj) => obj,
-            Err(_) => return error_output(plugin, "missing __openusage_plugin".to_string()),
+            Err(_) => return fail("missing __openusage_plugin".to_string()),
         };
 
         let probe_fn: rquickjs::Function = match plugin_obj.get("probe") {
             Ok(f) => f,
-            Err(_) => return error_output(plugin, "missing probe()".to_string()),
+            Err(_) => return fail("missing probe()".to_string()),
         };
 
         let probe_ctx: Value = globals
@@ -198,47 +244,48 @@ fn run_probe_with_timeout(
             Ok(r) => r,
             Err(_) => {
                 if deadline.has_elapsed() {
-                    return error_output(plugin, timeout_message.clone());
+                    return fail(timeout_message.clone());
                 }
-                return error_output(plugin, extract_error_string(&ctx));
+                return fail(extract_error_string(&ctx));
             }
         };
         if deadline.has_elapsed() {
-            return error_output(plugin, timeout_message.clone());
+            return fail(timeout_message.clone());
         }
         let result: Object = if result_value.is_promise() {
             let promise: Promise = match result_value.into_promise() {
                 Some(promise) => promise,
                 None => {
-                    return error_output(plugin, "probe() returned invalid promise".to_string());
+                    return fail("probe() returned invalid promise".to_string());
                 }
             };
             match promise.finish::<Object>() {
                 Ok(obj) => obj,
                 Err(Error::WouldBlock) => {
-                    return error_output(plugin, "probe() returned unresolved promise".to_string());
+                    return fail("probe() returned unresolved promise".to_string());
                 }
                 Err(_) => {
                     if deadline.has_elapsed() {
-                        return error_output(plugin, timeout_message.clone());
+                        return fail(timeout_message.clone());
                     }
-                    return error_output(plugin, extract_error_string(&ctx));
+                    return fail(extract_error_string(&ctx));
                 }
             }
         } else {
             match result_value.into_object() {
                 Some(obj) => obj,
-                None => return error_output(plugin, "probe() returned non-object".to_string()),
+                None => return fail("probe() returned non-object".to_string()),
             }
         };
         if deadline.has_elapsed() {
-            return error_output(plugin, timeout_message.clone());
+            return fail(timeout_message.clone());
         }
 
         let plan: Option<String> = result
             .get::<_, String>("plan")
             .ok()
             .filter(|s| !s.is_empty());
+        let account_identity = parse_account_identity(&result);
 
         let lines = match parse_lines(&result) {
             Ok(lines) if !lines.is_empty() => lines,
@@ -252,8 +299,255 @@ fn run_probe_with_timeout(
             plan,
             lines,
             icon_url,
+            account_id: injected_account.map(|account| account.id.clone()),
+            account_label: injected_account.map(|account| account.display_label.clone()),
+            account_identity,
         }
     })
+}
+
+fn parse_account_identity(result: &Object) -> Option<AccountIdentity> {
+    let account: Object = result.get("account").ok()?;
+    let key: String = account.get("key").ok()?;
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return None;
+    }
+    let email = account
+        .get::<_, String>("email")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let organization = account
+        .get::<_, String>("organization")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    Some(AccountIdentity {
+        key,
+        email,
+        organization,
+    })
+}
+
+fn inject_probe_account<'js>(ctx: &Ctx<'js>, account: &ProbeAccount) -> rquickjs::Result<()> {
+    let kind = match account.kind {
+        AccountKind::Folder => "folder",
+        AccountKind::Vault => "vault",
+        AccountKind::Default | AccountKind::Fixture => return Ok(()),
+    };
+    let globals = ctx.globals();
+    let probe_ctx: Object = globals.get("__openusage_ctx")?;
+    let obj = Object::new(ctx.clone())?;
+    obj.set("id", account.id.clone())?;
+    obj.set("providerId", account.provider_id.clone())?;
+    obj.set("kind", kind)?;
+    if let Some(config_dir) = account
+        .config_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        obj.set("configDir", config_dir.to_string())?;
+    }
+    if let Some(credentials_text) = account.credentials_text.as_deref() {
+        obj.set("credentialsText", credentials_text.to_string())?;
+    }
+    if !account.display_label.trim().is_empty() {
+        obj.set("label", account.display_label.clone())?;
+    }
+    probe_ctx.set("account", obj)?;
+    Ok(())
+}
+
+fn run_sync_hook<T>(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+    hook_name: &str,
+    timeout: Duration,
+    parse: impl for<'js> FnOnce(&Ctx<'js>, Value<'js>) -> Result<T, String>,
+) -> Result<T, String> {
+    let timeout_message = probe_timeout_message(timeout);
+    let deadline_at = Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(Instant::now);
+    let deadline = host_api::ProbeDeadline::at(deadline_at);
+
+    let rt = Runtime::new().map_err(|_| "runtime error".to_string())?;
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
+
+    let ctx = Context::full(&rt).map_err(|_| "runtime error".to_string())?;
+    let plugin_id = plugin.manifest.id.clone();
+    let entry_script = plugin.entry_script.clone();
+    let app_data = app_data_dir.to_path_buf();
+    let hook_name = hook_name.to_string();
+
+    ctx.with(|ctx| {
+        if host_api::inject_host_api_with_deadline(
+            &ctx,
+            &plugin_id,
+            &app_data,
+            app_version,
+            deadline,
+        )
+        .is_err()
+        {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "host api injection failed".to_string()
+            });
+        }
+        if host_api::patch_http_wrapper(&ctx).is_err() {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "http wrapper patch failed".to_string()
+            });
+        }
+        if host_api::patch_ls_wrapper(&ctx).is_err() {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "ls wrapper patch failed".to_string()
+            });
+        }
+        if host_api::patch_ccusage_wrapper(&ctx).is_err() {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "ccusage wrapper patch failed".to_string()
+            });
+        }
+        if host_api::inject_utils(&ctx).is_err() {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "utils injection failed".to_string()
+            });
+        }
+        if ctx.eval::<(), _>(entry_script.as_bytes()).is_err() {
+            return Err(if deadline.has_elapsed() {
+                timeout_message
+            } else {
+                "script eval failed".to_string()
+            });
+        }
+        if deadline.has_elapsed() {
+            return Err(timeout_message);
+        }
+
+        let globals = ctx.globals();
+        let plugin_obj: Object = match globals.get("__openusage_plugin") {
+            Ok(obj) => obj,
+            Err(_) => return Err("missing __openusage_plugin".to_string()),
+        };
+        let hook_fn: rquickjs::Function = match plugin_obj.get(hook_name.as_str()) {
+            Ok(func) => func,
+            Err(_) => return Err(format!("missing {}()", hook_name)),
+        };
+        let probe_ctx: Value = globals
+            .get("__openusage_ctx")
+            .unwrap_or_else(|_| Value::new_undefined(ctx.clone()));
+
+        let result_value: Value = match hook_fn.call((probe_ctx,)) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(if deadline.has_elapsed() {
+                    timeout_message
+                } else {
+                    extract_error_string(&ctx)
+                });
+            }
+        };
+        if deadline.has_elapsed() {
+            return Err(timeout_message);
+        }
+        if result_value.is_promise() {
+            return Err(format!("{}() must be synchronous", hook_name));
+        }
+        parse(&ctx, result_value)
+    })
+}
+
+pub fn run_discover_accounts(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+) -> Result<Vec<DiscoveredAccount>, String> {
+    run_sync_hook(
+        plugin,
+        app_data_dir,
+        app_version,
+        "discoverAccounts",
+        Duration::from_secs(PROBE_TIMEOUT_SECS),
+        |_ctx, value| {
+            let Some(array) = value.into_array() else {
+                return Err("discoverAccounts() returned non-array".to_string());
+            };
+            let len = array.len();
+            let mut accounts = Vec::new();
+            for idx in 0..len {
+                let item: Object = match array.get(idx) {
+                    Ok(item) => item,
+                    Err(_) => continue,
+                };
+                let config_dir: String = match item.get("configDir") {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                let config_dir = config_dir.trim().to_string();
+                if config_dir.is_empty() {
+                    continue;
+                }
+                let label = item
+                    .get::<_, String>("label")
+                    .ok()
+                    .map(|label| label.trim().to_string())
+                    .filter(|label| !label.is_empty());
+                accounts.push(DiscoveredAccount {
+                    config_dir,
+                    label,
+                    identity: None,
+                });
+            }
+            Ok(accounts)
+        },
+    )
+}
+
+pub fn run_capture_account(
+    plugin: &LoadedPlugin,
+    app_data_dir: &Path,
+    app_version: &str,
+) -> Result<CapturedAccount, String> {
+    run_sync_hook(
+        plugin,
+        app_data_dir,
+        app_version,
+        "captureAccount",
+        Duration::from_secs(PROBE_TIMEOUT_SECS),
+        |_ctx, value| {
+            let Some(obj) = value.into_object() else {
+                return Err("captureAccount() returned non-object".to_string());
+            };
+            let credentials: String = obj
+                .get("credentials")
+                .map_err(|_| "captureAccount() returned invalid credentials".to_string())?;
+            let account = parse_account_identity(&obj);
+            let label = obj
+                .get::<_, String>("label")
+                .ok()
+                .map(|label| label.trim().to_string())
+                .filter(|label| !label.is_empty());
+            Ok(CapturedAccount {
+                credentials,
+                account,
+                label,
+            })
+        },
+    )
 }
 
 fn parse_lines(result: &Object) -> Result<Vec<MetricLine>, String> {
@@ -697,13 +991,20 @@ fn parse_bar_chart_line<'js>(
     )
 }
 
-fn error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
+fn error_output_for(
+    plugin: &LoadedPlugin,
+    message: String,
+    account: Option<&ProbeAccount>,
+) -> PluginOutput {
     PluginOutput {
         provider_id: plugin.manifest.id.clone(),
         display_name: plugin.manifest.name.clone(),
         plan: None,
         lines: vec![error_line(message)],
         icon_url: plugin.icon_data_url.clone(),
+        account_id: account.map(|account| account.id.clone()),
+        account_label: account.map(|account| account.display_label.clone()),
+        account_identity: None,
     }
 }
 
@@ -796,6 +1097,7 @@ mod tests {
                 brand_color: None,
                 lines: vec![],
                 links: vec![],
+                accounts: false,
             },
             plugin_dir: PathBuf::from("."),
             entry_script: entry_script.to_string(),
@@ -944,5 +1246,307 @@ mod tests {
             json["points"].as_array().expect("points array").len(),
             MAX_BAR_CHART_POINTS
         );
+    }
+
+    fn test_probe_account(
+        id: &str,
+        kind: crate::accounts::AccountKind,
+        label: &str,
+    ) -> crate::accounts::ProbeAccount {
+        crate::accounts::ProbeAccount {
+            id: id.to_string(),
+            provider_id: "test".to_string(),
+            kind,
+            display_label: label.to_string(),
+            config_dir: Some("~/.test-work".to_string()),
+            credentials_text: Some("vault-secret".to_string()),
+            fixture: None,
+        }
+    }
+
+    #[test]
+    fn default_probe_leaves_ctx_account_undefined() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    return {
+                        lines: [
+                            { type: "text", label: "Account", value: typeof ctx.account }
+                        ]
+                    };
+                }
+            };
+            "#,
+        );
+        let output = run_probe(&plugin, &temp_app_dir("no-account"), "0.0.0");
+        let json: JsonValue = serde_json::to_value(&output).expect("serialize");
+        assert_eq!(json["lines"][0]["value"], "undefined");
+        assert!(json.get("accountId").is_none());
+        assert!(json.get("accountLabel").is_none());
+        assert!(json.get("accountIdentity").is_none());
+    }
+
+    #[test]
+    fn extra_account_probe_injects_ctx_account_and_sets_output_fields() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    var a = ctx.account || {};
+                    return {
+                        lines: [
+                            {
+                                type: "text",
+                                label: "Account",
+                                value: JSON.stringify({
+                                    id: a.id,
+                                    providerId: a.providerId,
+                                    kind: a.kind,
+                                    configDir: a.configDir,
+                                    credentialsText: a.credentialsText,
+                                    label: a.label
+                                })
+                            }
+                        ]
+                    };
+                }
+            };
+            "#,
+        );
+        let account = test_probe_account(
+            "test:abcd1234",
+            crate::accounts::AccountKind::Vault,
+            "Work",
+        );
+        let output = run_probe_for_account(&plugin, &temp_app_dir("account"), "0.0.0", &account);
+        assert_eq!(output.account_id.as_deref(), Some("test:abcd1234"));
+        assert_eq!(output.account_label.as_deref(), Some("Work"));
+        let json: JsonValue = serde_json::to_value(&output).expect("serialize");
+        let injected: JsonValue =
+            serde_json::from_str(json["lines"][0]["value"].as_str().expect("value string"))
+                .expect("account json");
+        assert_eq!(injected["id"], "test:abcd1234");
+        assert_eq!(injected["providerId"], "test");
+        assert_eq!(injected["kind"], "vault");
+        assert_eq!(injected["configDir"], "~/.test-work");
+        assert_eq!(injected["credentialsText"], "vault-secret");
+        assert_eq!(injected["label"], "Work");
+    }
+
+    #[test]
+    fn folder_account_probe_omits_credentials_text() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    var a = ctx.account || {};
+                    return {
+                        lines: [
+                            {
+                                type: "text",
+                                label: "Account",
+                                value: JSON.stringify({
+                                    kind: a.kind,
+                                    hasCredentials: Object.prototype.hasOwnProperty.call(a, "credentialsText")
+                                })
+                            }
+                        ]
+                    };
+                }
+            };
+            "#,
+        );
+        let mut account = test_probe_account(
+            "test:abcd1234",
+            crate::accounts::AccountKind::Folder,
+            "Folder",
+        );
+        account.credentials_text = None;
+        let output = run_probe_for_account(&plugin, &temp_app_dir("folder"), "0.0.0", &account);
+        let json: JsonValue = serde_json::to_value(&output).expect("serialize");
+        let injected: JsonValue =
+            serde_json::from_str(json["lines"][0]["value"].as_str().expect("value string"))
+                .expect("account json");
+        assert_eq!(injected["kind"], "folder");
+        assert_eq!(injected["hasCredentials"], false);
+    }
+
+    #[test]
+    fn probe_account_identity_is_parsed_and_invalid_values_are_ignored() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    var mode = ctx.host && ctx.host.fs;
+                    return {
+                        account: {
+                            key: "  personal:1  ",
+                            email: " me@example.com ",
+                            organization: ""
+                        },
+                        lines: [{ type: "text", label: "Plan", value: "Max" }]
+                    };
+                }
+            };
+            "#,
+        );
+        let output = run_probe(&plugin, &temp_app_dir("identity"), "0.0.0");
+        assert_eq!(
+            output.account_identity,
+            Some(crate::accounts::AccountIdentity {
+                key: "personal:1".to_string(),
+                email: Some("me@example.com".to_string()),
+                organization: None,
+            })
+        );
+
+        for account_expr in [
+            "({ key: '' })",
+            "({ key: '   ' })",
+            "({ key: 42 })",
+            "'not-an-object'",
+            "null",
+            "undefined",
+        ] {
+            let plugin = test_plugin(&format!(
+                r#"
+                globalThis.__openusage_plugin = {{
+                    probe() {{
+                        return {{
+                            account: {},
+                            lines: [{{ type: "text", label: "Plan", value: "Max" }}]
+                        }};
+                    }}
+                }};
+                "#,
+                account_expr
+            ));
+            let output = run_probe(&plugin, &temp_app_dir("bad-identity"), "0.0.0");
+            assert_eq!(output.account_identity, None, "expr: {}", account_expr);
+        }
+    }
+
+    #[test]
+    fn account_context_error_output_keeps_account_fields() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe() { throw "kaboom"; }
+            };
+            "#,
+        );
+        let account = test_probe_account(
+            "test:abcd1234",
+            crate::accounts::AccountKind::Folder,
+            "Folder",
+        );
+        let output = run_probe_for_account(&plugin, &temp_app_dir("account-error"), "0.0.0", &account);
+        assert_eq!(output.account_id.as_deref(), Some("test:abcd1234"));
+        assert_eq!(output.account_label.as_deref(), Some("Folder"));
+        assert_eq!(error_text(output), "kaboom");
+    }
+
+    #[test]
+    fn discover_accounts_hook_parses_and_trims_entries() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe() { return { lines: [] }; },
+                discoverAccounts(ctx) {
+                    return [
+                        { configDir: "  /home/me/.claude  ", label: " Personal " },
+                        { configDir: "/work/.claude" },
+                        { configDir: "   " },
+                        { label: "missing dir" },
+                        "not an object",
+                        { configDir: "/work/.claude", label: "dup" }
+                    ];
+                }
+            };
+            "#,
+        );
+        let dir = temp_app_dir("discover-hook");
+        let discovered = run_discover_accounts(&plugin, &dir, "0.0.0").expect("discover");
+        assert_eq!(discovered.len(), 3);
+        assert_eq!(discovered[0].config_dir, "/home/me/.claude");
+        assert_eq!(discovered[0].label.as_deref(), Some("Personal"));
+        assert_eq!(discovered[1].config_dir, "/work/.claude");
+        assert_eq!(discovered[1].label, None);
+        assert_eq!(discovered[2].config_dir, "/work/.claude");
+        assert_eq!(discovered[2].label.as_deref(), Some("dup"));
+    }
+
+    #[test]
+    fn discover_and_capture_hooks_report_missing_hook_and_thrown_strings() {
+        let missing = test_plugin(r#"globalThis.__openusage_plugin = { probe() { return { lines: [] }; } };"#);
+        let dir = temp_app_dir("hook-missing");
+        let err = run_discover_accounts(&missing, &dir, "0.0.0").unwrap_err();
+        assert_eq!(err, "missing discoverAccounts()");
+        let err = run_capture_account(&missing, &dir, "0.0.0").unwrap_err();
+        assert_eq!(err, "missing captureAccount()");
+
+        let throwing = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe() { return { lines: [] }; },
+                captureAccount() { throw "Not logged in. Run `claude` to authenticate."; },
+                discoverAccounts() { throw "scan failed"; }
+            };
+            "#,
+        );
+        assert_eq!(
+            run_capture_account(&throwing, &dir, "0.0.0").unwrap_err(),
+            "Not logged in. Run `claude` to authenticate."
+        );
+        assert_eq!(
+            run_discover_accounts(&throwing, &dir, "0.0.0").unwrap_err(),
+            "scan failed"
+        );
+    }
+
+    #[test]
+    fn capture_account_hook_returns_credentials_identity_and_label() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe() { return { lines: [] }; },
+                captureAccount(ctx) {
+                    return {
+                        credentials: "{ \"token\": \"abc\" }",
+                        account: { key: "k1", email: "user@example.com", organization: "Org" },
+                        label: "  Work login  "
+                    };
+                }
+            };
+            "#,
+        );
+        let captured = run_capture_account(&plugin, &temp_app_dir("capture-hook"), "0.0.0")
+            .expect("capture");
+        assert_eq!(captured.credentials, "{ \"token\": \"abc\" }");
+        assert_eq!(
+            captured.account,
+            Some(crate::accounts::AccountIdentity {
+                key: "k1".to_string(),
+                email: Some("user@example.com".to_string()),
+                organization: Some("Org".to_string()),
+            })
+        );
+        assert_eq!(captured.label.as_deref(), Some("Work login"));
+    }
+
+    #[test]
+    fn async_hooks_are_rejected_as_non_synchronous() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe() { return { lines: [] }; },
+                discoverAccounts: async function () { return []; }
+            };
+            "#,
+        );
+        let dir = temp_app_dir("hook-async");
+        let err = run_discover_accounts(&plugin, &dir, "0.0.0").unwrap_err();
+        assert!(err.contains("synchronous"), "unexpected error: {err}");
     }
 }

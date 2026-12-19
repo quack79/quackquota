@@ -34,3 +34,53 @@ describe("useProbeState", () => {
     expect(result.current.pluginStates.codex?.loading).toBe(true)
   })
 })
+
+describe("useProbeState accounts", () => {
+  it("keys extra account outputs by accountId and hydrates cached accounts", () => {
+    const { result } = renderHook(() => useProbeState({}))
+
+    act(() => {
+      result.current.hydrateFromCache([
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          plan: "Pro",
+          lines: [{ type: "text", label: "Session", value: "40%" }],
+          fetchedAt: "2026-12-19T00:00:00.000Z",
+          accountId: "claude:abcd1234",
+          accountLabel: "Work",
+          accountIdentity: { key: "claude-work", email: "work@example.com" },
+        },
+      ])
+    })
+
+    expect(result.current.pluginStates.claude).toBeUndefined()
+    expect(result.current.pluginStates["claude:abcd1234"]?.data).toEqual(
+      expect.objectContaining({
+        providerId: "claude",
+        accountId: "claude:abcd1234",
+        accountLabel: "Work",
+        accountIdentity: { key: "claude-work", email: "work@example.com" },
+      })
+    )
+
+    act(() =>
+      result.current.handleProbeResult({
+        providerId: "claude",
+        displayName: "Claude",
+        iconUrl: "",
+        lines: [{ type: "text", label: "Session", value: "50%" }],
+        accountId: "claude:abcd1234",
+        accountLabel: "Work",
+      })
+    )
+
+    expect(result.current.pluginStates["claude:abcd1234"]?.data).toEqual(
+      expect.objectContaining({
+        accountId: "claude:abcd1234",
+        accountLabel: "Work",
+      })
+    )
+    expect(result.current.pluginStates.claude).toBeUndefined()
+  })
+})

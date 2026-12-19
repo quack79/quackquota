@@ -13,6 +13,8 @@ import type {
 
 export interface ProviderDetailPageProps {
   plugin: DisplayPluginState | null
+  accounts?: DisplayPluginState[]
+  onSelectAccount?: (accountKey: string) => void
   onRetry?: (credentialsChanged?: boolean) => void
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
@@ -23,6 +25,8 @@ export interface ProviderDetailPageProps {
 
 export function ProviderDetailPage({
   plugin,
+  accounts,
+  onSelectAccount,
   onRetry,
   displayMode,
   resetTimerDisplayMode,
@@ -56,6 +60,8 @@ export function ProviderDetailPage({
   return (
     <ProviderDetailContent
       plugin={plugin}
+      accounts={accounts}
+      onSelectAccount={onSelectAccount}
       now={now}
       onRetry={onRetry}
       onBack={onBack}

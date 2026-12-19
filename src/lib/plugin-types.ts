@@ -41,6 +41,9 @@ export type PluginOutput = {
   plan?: string
   lines: MetricLine[]
   iconUrl: string
+  accountId?: string
+  accountLabel?: string
+  accountIdentity?: AccountIdentity
 }
 
 /** A cached snapshot returned by the `get_cached_usage` command. Mirrors the
@@ -52,6 +55,9 @@ export type CachedUsageSnapshot = {
   plan?: string
   lines: MetricLine[]
   fetchedAt: string
+  accountId?: string
+  accountLabel?: string
+  accountIdentity?: AccountIdentity
 }
 
 export type PluginMeta = {
@@ -65,6 +71,8 @@ export type PluginMeta = {
   primaryCandidates: string[]
   /** Label of the line marked `"period": "weekly"`, if the provider has one. */
   weeklyCandidate?: string
+  /** Whether the plugin opts into host-managed multi-account support. */
+  accountsSupported?: boolean
 }
 
 export type PluginDisplayState = {
@@ -74,4 +82,39 @@ export type PluginDisplayState = {
   error: string | null
   lastManualRefreshAt: number | null
   lastUpdatedAt: number | null
+}
+
+export type AccountIdentity = {
+  key: string
+  email?: string
+  organization?: string
+}
+
+export type ProviderAccountKind = "default" | "folder" | "vault" | "fixture"
+
+export type ProviderAccount = {
+  id: string
+  providerId: string
+  kind: ProviderAccountKind
+  displayLabel: string
+  configDir?: string
+  label?: string
+  enabled: boolean
+  identity?: AccountIdentity
+  fixture?: string
+}
+
+export type DiscoveredAccount = {
+  configDir: string
+  label?: string
+  identity?: AccountIdentity
+}
+
+export type AddAccountInput = {
+  providerId: string
+  kind: "folder" | "vault" | "fixture"
+  configDir?: string
+  credentials?: string
+  label?: string
+  fixture?: string
 }

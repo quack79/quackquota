@@ -263,3 +263,80 @@ describe("AppContent", () => {
     expect(useAppUiStore.getState().activeView).toBe("home")
   })
 })
+
+describe("AppContent accounts wiring", () => {
+  const defaultRow = displayPlugins[0]!
+  const extraRow = {
+    ...defaultRow,
+    accountKey: "codex:abcd1234",
+    account: {
+      id: "codex:abcd1234",
+      providerId: "codex",
+      kind: "folder",
+      displayLabel: "Work",
+      configDir: "C:\\work\\.codex",
+      enabled: true,
+    },
+  }
+
+  it("passes sibling accounts and account selection to the detail page", () => {
+    const props = {
+      ...createProps(),
+      displayPlugins: [defaultRow, extraRow],
+      selectedPlugin: extraRow,
+    }
+    useAppUiStore.getState().setActiveView("codex:abcd1234")
+    render(<AppContent {...props} />)
+
+    const detailProps = providerDetailPageMock.mock.calls[0]![0]
+    expect(detailProps.plugin).toBe(extraRow)
+    expect(detailProps.accounts).toEqual([defaultRow, extraRow])
+
+    detailProps.onSelectAccount("codex")
+    expect(useAppUiStore.getState().activeView).toBe("codex")
+
+    detailProps.onRetry()
+    expect(props.onRetryPlugin).toHaveBeenCalledWith("codex:abcd1234")
+    detailProps.onRetry(true)
+    expect(props.onRetryPlugin).toHaveBeenCalledWith("codex:abcd1234", true)
+  })
+
+  it("passes accounts and account actions to SettingsPage", () => {
+    const onAddAccount = vi.fn()
+    const onUpdateAccount = vi.fn()
+    const onRemoveAccount = vi.fn()
+    const onCaptureAccount = vi.fn()
+    const onDiscoverAccounts = vi.fn()
+    const accounts = [
+      {
+        id: "codex",
+        providerId: "codex",
+        kind: "default" as const,
+        displayLabel: "Current login",
+        enabled: true,
+      },
+    ]
+    const props = {
+      ...createProps(),
+      accounts,
+      onAddAccount,
+      onUpdateAccount,
+      onRemoveAccount,
+      onCaptureAccount,
+      onDiscoverAccounts,
+    }
+    useAppUiStore.getState().setActiveView("settings")
+    render(<AppContent {...props} />)
+
+    expect(settingsPageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accounts,
+        onAddAccount,
+        onUpdateAccount,
+        onRemoveAccount,
+        onCaptureAccount,
+        onDiscoverAccounts,
+      })
+    )
+  })
+})

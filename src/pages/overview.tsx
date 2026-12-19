@@ -3,6 +3,7 @@ import { QuotaRow } from "@/components/quota/quota-row"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
 import { useNowTicker } from "@/hooks/use-now-ticker"
+import { getDisplayPluginKey, getRowAccountLabel } from "@/lib/accounts"
 import { useGbpRate } from "@/lib/gbp-rate"
 import {
   getOverviewMetric,
@@ -57,6 +58,19 @@ function resetTitleFor(
   return formatResetAbsoluteLabel(now, line.resetsAt, timeFormatMode)
 }
 
+type OverviewRow = {
+  plugin: DisplayPluginState
+  metric: OverviewMetric
+  key: string
+  providerId: string
+}
+
+type OverviewGroup = {
+  providerId: string
+  providerName: string
+  rows: OverviewRow[]
+}
+
 export function OverviewPage({
   plugins,
   allPlugins,
@@ -77,7 +91,7 @@ export function OverviewPage({
     return <Onboarding plugins={allPlugins} onSetEnabled={onSetEnabled} />
   }
 
-  const rows = plugins.map((plugin) => ({
+  const rows: OverviewRow[] = plugins.map((plugin) => ({
     plugin,
     metric: getOverviewMetric(plugin, {
       displayMode,
@@ -88,12 +102,36 @@ export function OverviewPage({
       gbpQuote,
       preferWeekly: overviewSort === "weekly",
     }),
+    key: getDisplayPluginKey(plugin),
+    providerId: plugin.meta.id,
   }))
 
+  const groupMap = new Map<string, OverviewGroup>()
+  for (const row of rows) {
+    const existing = groupMap.get(row.providerId)
+    if (existing) {
+      existing.rows.push(row)
+    } else {
+      groupMap.set(row.providerId, {
+        providerId: row.providerId,
+        providerName: row.plugin.meta.name,
+        rows: [row],
+      })
+    }
+  }
+  const groups = Array.from(groupMap.values())
+
   if (overviewSort === "attention") {
-    rows.sort(
+    for (const group of groups) {
+      group.rows.sort(
+        (a, b) =>
+          ATTENTION_WEIGHTS[a.metric.state] - ATTENTION_WEIGHTS[b.metric.state]
+      )
+    }
+    groups.sort(
       (a, b) =>
-        ATTENTION_WEIGHTS[a.metric.state] - ATTENTION_WEIGHTS[b.metric.state]
+        Math.min(...a.rows.map((row) => ATTENTION_WEIGHTS[row.metric.state])) -
+        Math.min(...b.rows.map((row) => ATTENTION_WEIGHTS[row.metric.state]))
     )
   }
 
@@ -106,16 +144,43 @@ export function OverviewPage({
         <span>{displayMode === "used" ? "Used allowance" : "Remaining allowance"}</span>
       </div>
       <div className={cn("px-[7px]", compact && "qq-compact")}>
-        {rows.map(({ plugin, metric }) => (
-          <QuotaRow
-            key={plugin.meta.id}
-            plugin={plugin}
-            metric={metric}
-            compact={compact}
-            resetTitle={resetTitleFor(plugin, metric, now, timeFormatMode)}
-            onSelect={onSelectProvider}
-          />
-        ))}
+        {groups.map((group) =>
+          group.rows.length > 1 ? (
+            <div
+              key={group.providerId}
+              className="border-b border-qq-line last:border-b-0"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pb-[3px] pt-[7px] text-[11px] leading-[1.3] text-qq-muted">
+                <span className="font-[640] text-qq-ink/80">
+                  {group.providerName}
+                </span>
+                <span>{group.rows.length} accounts</span>
+              </div>
+              {group.rows.map(({ plugin, metric, key }) => (
+                <QuotaRow
+                  key={key}
+                  plugin={plugin}
+                  metric={metric}
+                  compact={compact}
+                  label={getRowAccountLabel(plugin)}
+                  resetTitle={resetTitleFor(plugin, metric, now, timeFormatMode)}
+                  onSelect={onSelectProvider}
+                />
+              ))}
+            </div>
+          ) : (
+            group.rows.map(({ plugin, metric, key }) => (
+              <QuotaRow
+                key={key}
+                plugin={plugin}
+                metric={metric}
+                compact={compact}
+                resetTitle={resetTitleFor(plugin, metric, now, timeFormatMode)}
+                onSelect={onSelectProvider}
+              />
+            ))
+          )
+        )}
       </div>
     </div>
   )

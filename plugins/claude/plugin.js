@@ -13,9 +13,43 @@
   // Rate-limit state persisted across probe() calls (module scope survives re-invocations).
   const MIN_USAGE_FETCH_INTERVAL_MS = 5 * 60 * 1000  // never poll more than once per 5 min
   const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60 * 1000 // fallback when no Retry-After header
-  let rateLimitedUntilMs = 0  // epoch ms; 0 = not rate-limited
-  let lastUsageFetchMs = 0    // epoch ms of the most-recent API attempt
-  let cachedUsageData = null  // last successful API response body (parsed JSON)
+
+  function createProbeState() {
+    return {
+      rateLimitedUntilMs: 0,  // epoch ms; 0 = not rate-limited
+      lastUsageFetchMs: 0,    // epoch ms of the most-recent API attempt
+      cachedUsageData: null,  // last successful API response body (parsed JSON)
+    }
+  }
+
+  let defaultProbeState = createProbeState()
+  const accountProbeStates = {}
+
+  function getAccount(ctx) {
+    const account = ctx && ctx.account
+    if (!account || typeof account !== "object") return null
+    return account
+  }
+
+  function getProbeState(account) {
+    if (!account || !account.id) return defaultProbeState
+    const key = String(account.id)
+    if (!accountProbeStates[key]) {
+      accountProbeStates[key] = createProbeState()
+    }
+    return accountProbeStates[key]
+  }
+
+  function nonEmptyString(value) {
+    if (typeof value !== "string") return null
+    const trimmed = value.trim()
+    return trimmed || null
+  }
+
+  function getAccountFolderConfigDir(account) {
+    if (!account || account.kind !== "folder") return null
+    return nonEmptyString(account.configDir)
+  }
 
   function utf8DecodeBytes(bytes) {
     // Prefer native TextDecoder when available (QuickJS may not expose it).
@@ -149,16 +183,21 @@
     return lower !== "0" && lower !== "false" && lower !== "no" && lower !== "off"
   }
 
-  function getClaudeHomePath(ctx) {
+  function getClaudeHomePath(ctx, account) {
+    const accountDir = getAccountFolderConfigDir(account)
+    if (accountDir) return accountDir
     return readEnvText(ctx, "CLAUDE_CONFIG_DIR") || DEFAULT_CLAUDE_HOME
   }
 
-  function getClaudeHomeOverride(ctx) {
+  function getClaudeHomeOverride(ctx, account) {
+    if (account) {
+      return getAccountFolderConfigDir(account)
+    }
     return readEnvText(ctx, "CLAUDE_CONFIG_DIR")
   }
 
-  function getClaudeCredentialsPath(ctx) {
-    return getClaudeHomePath(ctx) + "/" + CRED_FILE_NAME
+  function getClaudeCredentialsPath(ctx, account) {
+    return getClaudeHomePath(ctx, account) + "/" + CRED_FILE_NAME
   }
 
   function getOauthConfig(ctx) {
@@ -207,14 +246,15 @@
     return KEYCHAIN_SERVICE_PREFIX + getOauthConfig(ctx).oauthFileSuffix + "-credentials"
   }
 
-  function computeKeychainHashSuffix(ctx) {
+  function computeKeychainHashSuffix(ctx, account) {
     // Mirrors upstream Claude Code (decompiled from the binary):
     //   const suffix = !process.env.CLAUDE_CONFIG_DIR
     //     ? ""
     //     : "-" + sha256(CLAUDE_CONFIG_DIR.normalize("NFC")).slice(0, 8)
     // The hash is ONLY appended when CLAUDE_CONFIG_DIR is explicitly set;
     // when unset, upstream uses the legacy unhashed service name.
-    const explicitConfigDir = readEnvText(ctx, "CLAUDE_CONFIG_DIR")
+    const explicitConfigDir =
+      getAccountFolderConfigDir(account) || readEnvText(ctx, "CLAUDE_CONFIG_DIR")
     if (!explicitConfigDir) return null
     const sha256Hex = ctx.host && ctx.host.crypto && ctx.host.crypto.sha256Hex
     if (typeof sha256Hex !== "function") return null
@@ -228,10 +268,10 @@
     return digest.slice(0, 8)
   }
 
-  function getClaudeKeychainServiceCandidates(ctx) {
+  function getClaudeKeychainServiceCandidates(ctx, account) {
     const base = buildClaudeBaseKeychainService(ctx)
     const candidates = []
-    const hash = computeKeychainHashSuffix(ctx)
+    const hash = computeKeychainHashSuffix(ctx, account)
     if (hash) candidates.push(base + "-" + hash)  // hashed (CLAUDE_CONFIG_DIR set)
     candidates.push(base)                          // legacy / default
     return candidates
@@ -266,8 +306,8 @@
     return null
   }
 
-  function loadFileCredentials(ctx) {
-    const credFile = getClaudeCredentialsPath(ctx)
+  function loadFileCredentials(ctx, account) {
+    const credFile = getClaudeCredentialsPath(ctx, account)
     if (ctx.host.fs.exists(credFile)) {
       try {
         const text = ctx.host.fs.readText(credFile)
@@ -288,9 +328,28 @@
     return null
   }
 
-  function loadKeychainCredentials(ctx) {
+  function loadVaultCredentials(ctx, account, suppressMissingWarn) {
+    const raw =
+      typeof account.credentialsText === "string" ? account.credentialsText : ""
+    const parsed = tryParseCredentialJSON(ctx, raw)
+    if (parsed) {
+      const oauth = parsed.claudeAiOauth
+      if (oauth && oauth.accessToken) {
+        ctx.host.log.info("credentials loaded from account vault")
+        return { oauth, source: "vault", fullData: parsed }
+      }
+    }
+    ctx.host.log.warn("vault account has no valid oauth credentials")
+    if (!suppressMissingWarn) {
+      ctx.host.log.warn("no credentials found")
+    }
+    return null
+  }
+
+  function loadKeychainCredentials(ctx, account) {
+    if (account) return null
     // Iterate hashed-then-legacy service names.
-    for (const service of getClaudeKeychainServiceCandidates(ctx)) {
+    for (const service of getClaudeKeychainServiceCandidates(ctx, account)) {
       const keychainResult = readKeychainCredentialText(ctx, service)
       if (keychainResult && keychainResult.value) {
         const parsed = tryParseCredentialJSON(ctx, keychainResult.value)
@@ -309,13 +368,25 @@
     return null
   }
 
-  function loadStoredCredentials(ctx, suppressMissingWarn) {
+  function loadStoredCredentials(ctx, suppressMissingWarn, account) {
+    if (account) {
+      if (account.kind === "vault") {
+        return loadVaultCredentials(ctx, account, suppressMissingWarn)
+      }
+      const accountFileCredentials = loadFileCredentials(ctx, account)
+      if (accountFileCredentials) return accountFileCredentials
+      if (!suppressMissingWarn) {
+        ctx.host.log.warn("no credentials found")
+      }
+      return null
+    }
+
     // Recent Claude Code versions keep the current macOS session in Keychain and
     // can leave a stale credentials file behind, so Keychain must win when valid.
-    const keychainCredentials = loadKeychainCredentials(ctx)
+    const keychainCredentials = loadKeychainCredentials(ctx, account)
     if (keychainCredentials) return keychainCredentials
 
-    const fileCredentials = loadFileCredentials(ctx)
+    const fileCredentials = loadFileCredentials(ctx, account)
     if (fileCredentials) return fileCredentials
 
     if (!suppressMissingWarn) {
@@ -324,9 +395,15 @@
     return null
   }
 
-  function loadCredentials(ctx) {
+  function loadCredentials(ctx, opts) {
+    const ignoreAccount = !!(opts && opts.ignoreAccount)
+    const account = ignoreAccount ? null : getAccount(ctx)
+    if (account) {
+      return loadStoredCredentials(ctx, false, account)
+    }
+
     const envAccessToken = readEnvText(ctx, "CLAUDE_CODE_OAUTH_TOKEN")
-    const stored = loadStoredCredentials(ctx, !!envAccessToken)
+    const stored = loadStoredCredentials(ctx, !!envAccessToken, null)
     if (!envAccessToken) {
       return stored
     }
@@ -357,9 +434,21 @@
     // MUST use minified JSON - macOS `security -w` hex-encodes values with newlines,
     // which Claude Code can't read back, causing it to invalidate the session.
     const text = JSON.stringify(fullData)
+    if (source === "vault") {
+      const account = getAccount(ctx)
+      if (!account || !account.id) {
+        throw "Cannot save credentials: account is unavailable."
+      }
+      const accounts = ctx.host && ctx.host.accounts
+      if (!accounts || typeof accounts.writeSecret !== "function") {
+        throw "Cannot save credentials: host account secret storage is unavailable."
+      }
+      accounts.writeSecret(account.id, text)
+      return
+    }
     if (source === "file") {
       try {
-        ctx.host.fs.writeText(getClaudeCredentialsPath(ctx), text)
+        ctx.host.fs.writeText(getClaudeCredentialsPath(ctx, getAccount(ctx)), text)
       } catch (e) {
         ctx.host.log.error("Failed to write Claude credentials file: " + String(e))
       }
@@ -749,16 +838,135 @@
     }))
   }
 
+  function decodeJwtPayload(ctx, token) {
+    const value = nonEmptyString(token)
+    if (!value) return null
+    if (!ctx.jwt || typeof ctx.jwt.decodePayload !== "function") return null
+    try {
+      return ctx.jwt.decodePayload(value)
+    } catch {
+      return null
+    }
+  }
+
+  function identityFromPayload(payload) {
+    if (!payload || typeof payload !== "object") return null
+    const key =
+      nonEmptyString(payload.sub) ||
+      nonEmptyString(payload.account_id) ||
+      nonEmptyString(payload.organization_id) ||
+      nonEmptyString(payload.user_id)
+    if (!key) return null
+    const email =
+      nonEmptyString(payload.email) || nonEmptyString(payload.email_address)
+    const orgName =
+      payload.organization && typeof payload.organization === "object"
+        ? payload.organization.name
+        : null
+    const organization = nonEmptyString(payload.org_name) || nonEmptyString(orgName)
+    const identity = { key }
+    if (email) identity.email = email
+    if (organization) identity.organization = organization
+    return identity
+  }
+
+  function extractAccountIdentity(ctx, oauth) {
+    if (!oauth) return null
+    const tokens = [oauth.accessToken, oauth.refreshToken]
+    let key = null
+    let email = null
+    let organization = null
+    for (let i = 0; i < tokens.length; i++) {
+      const payload = decodeJwtPayload(ctx, tokens[i])
+      const identity = identityFromPayload(payload)
+      if (!identity) continue
+      if (!key) key = identity.key
+      if (!email && identity.email) email = identity.email
+      if (!organization && identity.organization) organization = identity.organization
+    }
+    if (!key) return null
+    const result = { key }
+    if (email) result.email = email
+    if (organization) result.organization = organization
+    return result
+  }
+
+  function hasCredentialsFile(ctx, dir) {
+    const credPath = dir + "/" + CRED_FILE_NAME
+    const fs = ctx.host && ctx.host.fs
+    if (!fs) return false
+    try {
+      if (typeof fs.exists === "function" && fs.exists(credPath)) return true
+    } catch {}
+    try {
+      if (typeof fs.readText === "function") {
+        const text = fs.readText(credPath)
+        if (text !== null && text !== undefined && String(text).trim() !== "") return true
+      }
+    } catch {}
+    return false
+  }
+
+  function discoverAccounts(ctx) {
+    const fs = ctx.host && ctx.host.fs
+    if (!fs || typeof fs.listDir !== "function") return []
+    let entries = []
+    try {
+      const listed = fs.listDir("~")
+      if (Array.isArray(listed)) entries = listed
+    } catch (e) {
+      ctx.host.log.warn("account discovery failed: " + String(e))
+      return []
+    }
+    const activeDir = String(
+      readEnvText(ctx, "CLAUDE_CONFIG_DIR") || DEFAULT_CLAUDE_HOME
+    ).replace(/\/+$/, "")
+    const results = []
+    const seen = {}
+    for (let i = 0; i < entries.length; i++) {
+      const name = typeof entries[i] === "string" ? entries[i] : String(entries[i] || "")
+      if (!name || !name.startsWith(".claude")) continue
+      const configDir = "~/" + name
+      if (configDir.replace(/\/+$/, "") === activeDir) continue
+      if (seen[configDir]) continue
+      if (!hasCredentialsFile(ctx, configDir)) continue
+      seen[configDir] = true
+      results.push({ configDir, label: name })
+    }
+    results.sort((a, b) => a.configDir.localeCompare(b.configDir))
+    return results
+  }
+
+  function captureAccount(ctx) {
+    const creds = loadCredentials(ctx, { ignoreAccount: true })
+    if (!creds || !creds.oauth || !nonEmptyString(creds.oauth.accessToken)) {
+      throw "No stored Claude login to save. Sign in with Claude first."
+    }
+    const accessToken = String(creds.oauth.accessToken).trim()
+    let fullData = creds.fullData
+    if (!fullData) {
+      fullData = { claudeAiOauth: { accessToken } }
+    }
+    const identitySource =
+      (fullData && fullData.claudeAiOauth) || creds.oauth
+    const result = { credentials: JSON.stringify(fullData) }
+    const identity = extractAccountIdentity(ctx, identitySource)
+    if (identity) result.account = identity
+    return result
+  }
+
   function probe(ctx) {
+    const account = getAccount(ctx)
     const creds = loadCredentials(ctx)
     if (!creds || !creds.oauth || !creds.oauth.accessToken || !creds.oauth.accessToken.trim()) {
       ctx.host.log.error("probe failed: not logged in")
       throw "Not logged in. Run `claude` to authenticate."
     }
 
+    const state = getProbeState(account)
     const nowMs = Date.now()
     let accessToken = creds.oauth.accessToken
-    const homePath = getClaudeHomeOverride(ctx)
+    const homePath = getClaudeHomeOverride(ctx, account)
     const canFetchLiveUsage = hasProfileScope(creds)
 
     let data = null
@@ -766,26 +974,26 @@
     let rateLimited = false
     let retryAfterSeconds = null
     if (canFetchLiveUsage) {
-      if (nowMs < rateLimitedUntilMs) {
+      if (nowMs < state.rateLimitedUntilMs) {
         // Still within a rate-limit window from a previous probe call — skip the
         // API request entirely and surface the remaining wait time to the user.
         rateLimited = true
-        retryAfterSeconds = Math.ceil((rateLimitedUntilMs - nowMs) / 1000)
-        data = cachedUsageData
+        retryAfterSeconds = Math.ceil((state.rateLimitedUntilMs - nowMs) / 1000)
+        data = state.cachedUsageData
         ctx.host.log.info("usage fetch skipped: rate-limited for " + retryAfterSeconds + "s more")
       } else {
         // Rate-limit window has expired (or was never set).  Check whether we were
         // previously rate-limited so we can bypass the min-interval guard: a short
         // Retry-After (< 5 min) must not be swallowed by the normal poll throttle.
-        const wasRateLimited = rateLimitedUntilMs > 0
-        rateLimitedUntilMs = 0
+        const wasRateLimited = state.rateLimitedUntilMs > 0
+        state.rateLimitedUntilMs = 0
 
-        if (!wasRateLimited && nowMs - lastUsageFetchMs < MIN_USAGE_FETCH_INTERVAL_MS) {
+        if (!wasRateLimited && nowMs - state.lastUsageFetchMs < MIN_USAGE_FETCH_INTERVAL_MS) {
           // Polled too recently in normal operation — reuse last cached response.
-          data = cachedUsageData
+          data = state.cachedUsageData
           ctx.host.log.info(
             "usage fetch skipped: last fetch was " +
-            Math.round((nowMs - lastUsageFetchMs) / 1000) + "s ago (min interval " +
+            Math.round((nowMs - state.lastUsageFetchMs) / 1000) + "s ago (min interval " +
             MIN_USAGE_FETCH_INTERVAL_MS / 1000 + "s)"
           )
         } else {
@@ -800,7 +1008,7 @@
           }
         }
 
-        lastUsageFetchMs = nowMs
+        state.lastUsageFetchMs = nowMs
         let resp
         let didRefresh = false
         try {
@@ -839,8 +1047,8 @@
           const backoffMs = retryAfterSeconds !== null
             ? retryAfterSeconds * 1000
             : DEFAULT_RATE_LIMIT_BACKOFF_MS
-          rateLimitedUntilMs = nowMs + backoffMs
-          data = cachedUsageData
+          state.rateLimitedUntilMs = nowMs + backoffMs
+          data = state.cachedUsageData
           ctx.host.log.warn(
             "usage rate limited (429), backing off for " +
             Math.round(backoffMs / 1000) + "s"
@@ -854,8 +1062,8 @@
           if (data === null) {
             throw "Usage response invalid. Try again later."
           }
-          cachedUsageData = data
-          rateLimitedUntilMs = 0
+          state.cachedUsageData = data
+          state.rateLimitedUntilMs = 0
         }
         } // end fetch else-branch
       }
@@ -935,7 +1143,10 @@
       }
     }
 
-    const usageResult = queryTokenUsage(ctx, homePath)
+    const usageResult =
+      account && account.kind === "vault"
+        ? { status: "runner_failed", data: null }
+        : queryTokenUsage(ctx, homePath)
     if (usageResult.status === "ok") {
       const usage = usageResult.data
       const now = new Date()
@@ -1002,16 +1213,27 @@
       lines.push(ctx.line.badge({ label: "Status", text: "No usage data", color: "#a3a3a3" }))
     }
 
+    const identity = extractAccountIdentity(ctx, creds.oauth)
+    if (identity) {
+      return { plan: plan, lines: lines, account: identity }
+    }
     return { plan: plan, lines: lines }
   }
 
   // _resetState is a testing hook — resets module-scope rate-limit state between tests.
   // The production host never calls this.
   function _resetState() {
-    rateLimitedUntilMs = 0
-    lastUsageFetchMs = 0
-    cachedUsageData = null
+    defaultProbeState = createProbeState()
+    for (const key of Object.keys(accountProbeStates)) {
+      delete accountProbeStates[key]
+    }
   }
 
-  globalThis.__openusage_plugin = { id: "claude", probe, _resetState }
+  globalThis.__openusage_plugin = {
+    id: "claude",
+    probe,
+    discoverAccounts,
+    captureAccount,
+    _resetState,
+  }
 })()

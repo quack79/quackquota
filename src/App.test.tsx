@@ -1804,7 +1804,9 @@ describe("App", () => {
       const headerRefresh = screen.getByRole("button", { name: "Refresh provider" })
       expect(headerRefresh).toBeEnabled()
       fireEvent.click(headerRefresh)
-      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"]))
+      await vi.waitFor(() =>
+        expect(state.startBatchMock).toHaveBeenCalledWith(undefined, ["b"])
+      )
       expect(screen.getByRole("button", { name: "Refresh provider" })).toBeDisabled()
 
       await act(async () => {

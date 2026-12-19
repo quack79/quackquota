@@ -9,6 +9,13 @@ import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon"
 import type { UpdateStatus } from "@/hooks/use-app-update"
+import type { AccountUpdatePatch } from "@/components/provider-accounts"
+import { getDisplayPluginKey } from "@/lib/accounts"
+import type {
+  AddAccountInput,
+  DiscoveredAccount,
+  ProviderAccount,
+} from "@/lib/plugin-types"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import type {
@@ -32,6 +39,12 @@ type AppContentDerivedProps = {
 }
 
 export type AppContentActionProps = {
+  accounts?: ProviderAccount[]
+  onAddAccount?: (input: AddAccountInput) => Promise<unknown>
+  onUpdateAccount?: (id: string, patch: AccountUpdatePatch) => Promise<unknown>
+  onRemoveAccount?: (id: string) => Promise<unknown>
+  onCaptureAccount?: (providerId: string, label?: string | null) => Promise<unknown>
+  onDiscoverAccounts?: (providerId: string) => Promise<DiscoveredAccount[]>
   onRetryPlugin: (id: string, credentialsChanged?: boolean) => void
   onReorder: (orderedIds: string[]) => void
   onToggle: (id: string) => void
@@ -59,6 +72,12 @@ export function AppContent({
   version,
   updateStatus,
   onCheckForUpdates,
+  accounts,
+  onAddAccount,
+  onUpdateAccount,
+  onRemoveAccount,
+  onCaptureAccount,
+  onDiscoverAccounts,
   onRetryPlugin,
   onReorder,
   onToggle,
@@ -127,6 +146,12 @@ export function AppContent({
     return (
       <SettingsPage
         plugins={settingsPlugins}
+        accounts={accounts}
+        onAddAccount={onAddAccount}
+        onUpdateAccount={onUpdateAccount}
+        onRemoveAccount={onRemoveAccount}
+        onCaptureAccount={onCaptureAccount}
+        onDiscoverAccounts={onDiscoverAccounts}
         onReorder={onReorder}
         onToggle={onToggle}
         autoUpdateInterval={autoUpdateInterval}
@@ -179,14 +204,24 @@ export function AppContent({
   }
 
   const handleRetry = selectedPlugin
-    ? (credentialsChanged?: boolean) => credentialsChanged === true
-      ? onRetryPlugin(selectedPlugin.meta.id, true)
-      : onRetryPlugin(selectedPlugin.meta.id)
+    ? (credentialsChanged?: boolean) => {
+        const accountKey = getDisplayPluginKey(selectedPlugin)
+        if (credentialsChanged === true) onRetryPlugin(accountKey, true)
+        else onRetryPlugin(accountKey)
+      }
     : /* v8 ignore next */ undefined
+
+  const siblingAccounts = selectedPlugin
+    ? displayPlugins.filter(
+        (plugin) => plugin.meta.id === selectedPlugin.meta.id
+      )
+    : []
 
   return (
     <ProviderDetailPage
       plugin={selectedPlugin}
+      accounts={siblingAccounts}
+      onSelectAccount={(accountKey) => setActiveView(accountKey)}
       onRetry={handleRetry}
       displayMode={displayMode}
       resetTimerDisplayMode={resetTimerDisplayMode}

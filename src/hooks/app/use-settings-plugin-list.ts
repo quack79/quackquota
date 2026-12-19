@@ -8,6 +8,7 @@ export type SettingsPluginState = {
   enabled: boolean
   iconUrl: string
   brandColor?: string
+  accountsSupported?: boolean
 }
 
 type UseSettingsPluginListArgs = {
@@ -30,6 +31,7 @@ export function useSettingsPluginList({ pluginSettings, pluginsMeta }: UseSettin
           enabled: !pluginSettings.disabled.includes(id),
           iconUrl: meta.iconUrl,
           brandColor: meta.brandColor,
+          ...(meta.accountsSupported ? { accountsSupported: true } : {}),
         }
       })
       .filter((plugin): plugin is SettingsPluginState => plugin !== null)

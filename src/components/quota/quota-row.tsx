@@ -2,6 +2,11 @@ import { ChevronRight } from "lucide-react"
 import { ProviderBrand } from "@/components/qq/provider-brand"
 import { QuotaTrack } from "@/components/qq/quota-track"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
+import {
+  getDisplayPluginKey,
+  getRowAccountLabel,
+  isExtraAccount,
+} from "@/lib/accounts"
 import { quotaToneClass, type OverviewMetric } from "@/lib/quota-view"
 import { cn } from "@/lib/utils"
 
@@ -10,6 +15,7 @@ export type QuotaRowProps = {
   metric: OverviewMetric
   compact?: boolean
   resetTitle?: string | null
+  label?: string
   onSelect: (pluginId: string) => void
 }
 
@@ -21,23 +27,33 @@ export function QuotaRow({
   metric,
   compact = false,
   resetTitle,
+  label,
   onSelect,
 }: QuotaRowProps) {
-  const { id, name, iconUrl, brandColor } = plugin.meta
+  const { name, iconUrl, brandColor } = plugin.meta
+  const providerKey = getDisplayPluginKey(plugin)
+  const accountLabel = getRowAccountLabel(plugin)
+  const displayLabel =
+    label ?? (isExtraAccount(plugin) ? accountLabel : name)
+  const includeAccountLabel =
+    isExtraAccount(plugin) || displayLabel !== name
   const loading = metric.state === "loading"
   const showState = !loading && metric.state !== "normal"
 
+  const labelPrefix = includeAccountLabel
+    ? `${name}, ${displayLabel}, `
+    : `${name}, `
   const ariaLabel = loading
-    ? `${name}, Loading usage`
-    : `${name}, ${metric.statusLabel}, ${metric.valueText}, ${metric.windowLabel}`
+    ? `${labelPrefix.replace(/, $/, "")}, Loading usage`
+    : `${labelPrefix}${metric.statusLabel}, ${metric.valueText}, ${metric.windowLabel}`
 
   return (
     <button
       type="button"
-      data-quota-provider={id}
+      data-quota-provider={providerKey}
       aria-label={ariaLabel}
       title={!loading && resetTitle ? resetTitle : undefined}
-      onClick={() => onSelect(id)}
+      onClick={() => onSelect(providerKey)}
       className={cn(
         ROW_BASE_CLASS,
         quotaToneClass(metric.state),
@@ -47,7 +63,7 @@ export function QuotaRow({
       <ProviderBrand iconUrl={iconUrl} brandColor={brandColor} />
       <span className="min-w-0">
         <span className="block text-[13px] font-[650] leading-[1.25]">
-          {name}
+          {displayLabel}
           {showState ? (
             <span className="ml-1.5 inline-block text-[10px] font-[650] text-[var(--qq-tone)]">
               {metric.statusLabel}

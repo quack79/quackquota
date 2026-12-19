@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod app_nap;
+mod accounts;
 mod config;
 mod legacy_migration;
 mod local_http_api;
@@ -201,24 +202,33 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
 
     log::info!("background refresh: probing {:?}", enabled);
     let mut summary: Vec<String> = Vec::new();
+    let provider_accounts = accounts::list_accounts(&plugins, &app_data_dir);
     for plugin in plugins.iter().filter(|p| enabled.contains(&p.manifest.id)) {
-        let output = plugin_engine::runtime::run_probe(plugin, &app_data_dir, &app_version);
-        let has_error = output.lines.iter().any(|line| {
-            matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
-        });
-        if !has_error {
-            local_http_api::cache_successful_output(&output);
-            if let Some(line) = summarize_output(&output) {
-                summary.push(line);
+        let targets: Vec<accounts::ProviderAccount> = provider_accounts
+            .iter()
+            .filter(|account| account.provider_id == plugin.manifest.id && account.enabled)
+            .cloned()
+            .collect();
+        for account in targets {
+            let probe_account = accounts::ProbeAccount::from_provider_account(&account);
+            let output = accounts::probe_account(plugin, &app_data_dir, &app_version, &probe_account);
+            let has_error = output.lines.iter().any(|line| {
+                matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
+            });
+            if !has_error {
+                local_http_api::cache_successful_output(&output);
+                if let Some(line) = summarize_output(&output) {
+                    summary.push(line);
+                }
             }
+            let _ = app_handle.emit(
+                "probe:result",
+                ProbeResult {
+                    batch_id: "background".to_string(),
+                    output,
+                },
+            );
         }
-        let _ = app_handle.emit(
-            "probe:result",
-            ProbeResult {
-                batch_id: "background".to_string(),
-                output,
-            },
-        );
     }
 
     if let Some(tray) = app_handle.tray_by_id("tray") {
@@ -283,6 +293,8 @@ pub struct PluginMeta {
     /// Label of the progress line marked `"period": "weekly"`, if any.
     /// Drives the menubar weekly-metric preference.
     pub weekly_candidate: Option<String>,
+    /// Whether the plugin opted into host-managed multi-account support.
+    pub accounts_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -352,12 +364,88 @@ fn open_devtools(#[allow(unused)] app_handle: tauri::AppHandle) {
     }
 }
 
+type ProbeJob = (
+    plugin_engine::manifest::LoadedPlugin,
+    accounts::ProbeAccount,
+);
+
+fn select_probe_jobs(
+    plugins: &[plugin_engine::manifest::LoadedPlugin],
+    provider_accounts: &[accounts::ProviderAccount],
+    plugin_ids: Option<&[String]>,
+    account_ids: Option<&[String]>,
+) -> Vec<ProbeJob> {
+    let plugin_by_id: HashMap<&str, &plugin_engine::manifest::LoadedPlugin> = plugins
+        .iter()
+        .map(|plugin| (plugin.manifest.id.as_str(), plugin))
+        .collect();
+    let requested_account_ids: Option<Vec<&str>> = account_ids
+        .map(|ids| {
+            ids.iter()
+                .map(|id| id.trim())
+                .filter(|id| !id.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|ids| !ids.is_empty());
+
+    let mut selected: Vec<&accounts::ProviderAccount> = Vec::new();
+    if let Some(ids) = requested_account_ids {
+        let mut seen = HashSet::new();
+        for key in ids {
+            if !seen.insert(key.to_string()) {
+                continue;
+            }
+            if let Some(account) = provider_accounts.iter().find(|account| {
+                account.id == key
+                    && account.enabled
+                    && plugin_by_id.contains_key(account.provider_id.as_str())
+            }) {
+                selected.push(account);
+            }
+        }
+    } else if let Some(ids) = plugin_ids {
+        let mut seen = HashSet::new();
+        for provider_id in ids {
+            if !seen.insert(provider_id.as_str()) {
+                continue;
+            }
+            if !plugin_by_id.contains_key(provider_id.as_str()) {
+                continue;
+            }
+            for account in provider_accounts
+                .iter()
+                .filter(|account| account.provider_id == *provider_id && account.enabled)
+            {
+                selected.push(account);
+            }
+        }
+    } else {
+        for account in provider_accounts.iter().filter(|account| account.enabled) {
+            if plugin_by_id.contains_key(account.provider_id.as_str()) {
+                selected.push(account);
+            }
+        }
+    }
+
+    selected
+        .into_iter()
+        .filter_map(|account| {
+            let plugin = *plugin_by_id.get(account.provider_id.as_str())?;
+            Some((
+                plugin.clone(),
+                accounts::ProbeAccount::from_provider_account(account),
+            ))
+        })
+        .collect()
+}
+
 #[tauri::command]
 async fn start_probe_batch(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, Mutex<AppState>>,
     batch_id: Option<String>,
     plugin_ids: Option<Vec<String>>,
+    account_ids: Option<Vec<String>>,
 ) -> Result<ProbeBatchStarted, String> {
     let batch_id = batch_id
         .and_then(|id| {
@@ -379,29 +467,21 @@ async fn start_probe_batch(
         )
     };
 
-    let selected_plugins = match plugin_ids {
-        Some(ids) => {
-            let mut by_id: HashMap<String, plugin_engine::manifest::LoadedPlugin> = plugins
-                .into_iter()
-                .map(|plugin| (plugin.manifest.id.clone(), plugin))
-                .collect();
-            let mut seen = HashSet::new();
-            ids.into_iter()
-                .filter_map(|id| {
-                    if !seen.insert(id.clone()) {
-                        return None;
-                    }
-                    by_id.remove(&id)
-                })
-                .collect()
-        }
-        None => plugins,
-    };
+    let provider_accounts = accounts::list_accounts(&plugins, &app_data_dir);
+    let selected_jobs = select_probe_jobs(
+        &plugins,
+        &provider_accounts,
+        plugin_ids.as_deref(),
+        account_ids.as_deref(),
+    );
 
-    let response_plugin_ids: Vec<String> = selected_plugins
-        .iter()
-        .map(|plugin| plugin.manifest.id.clone())
-        .collect();
+    let mut response_plugin_ids: Vec<String> = Vec::new();
+    let mut seen_providers: HashSet<String> = HashSet::new();
+    for (_, account) in &selected_jobs {
+        if seen_providers.insert(account.provider_id.clone()) {
+            response_plugin_ids.push(account.provider_id.clone());
+        }
+    }
 
     log::info!(
         "probe batch {} starting: {:?}",
@@ -409,7 +489,7 @@ async fn start_probe_batch(
         response_plugin_ids
     );
 
-    if selected_plugins.is_empty() {
+    if selected_jobs.is_empty() {
         let _ = app_handle.emit(
             "probe:batch-complete",
             ProbeBatchComplete {
@@ -422,11 +502,11 @@ async fn start_probe_batch(
         });
     }
 
-    let selected_count = selected_plugins.len();
+    let selected_count = selected_jobs.len();
     let worker_count = probe_worker_count(selected_count);
     if worker_count < selected_count {
         log::info!(
-            "probe batch {} using {} workers for {} plugins",
+            "probe batch {} using {} workers for {} accounts",
             batch_id,
             worker_count,
             selected_count
@@ -435,7 +515,7 @@ async fn start_probe_batch(
 
     let remaining = Arc::new(AtomicUsize::new(selected_count));
     let probe_queue = Arc::new(Mutex::new(
-        selected_plugins.into_iter().collect::<VecDeque<_>>(),
+        selected_jobs.into_iter().collect::<VecDeque<_>>(),
     ));
 
     for _ in 0..worker_count {
@@ -450,20 +530,21 @@ async fn start_probe_batch(
 
         tauri::async_runtime::spawn_blocking(move || {
             loop {
-                let plugin = {
+                let job = {
                     let mut queue = queue
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     queue.pop_front()
                 };
 
-                let Some(plugin) = plugin else {
+                let Some((plugin, account)) = job else {
                     break;
                 };
 
-                let plugin_id = plugin.manifest.id.clone();
+                let provider_id = account.provider_id.clone();
+                let account_id = account.id.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    plugin_engine::runtime::run_probe(&plugin, &data_dir, &version)
+                    accounts::probe_account(&plugin, &data_dir, &version, &account)
                 }));
 
                 match result {
@@ -472,11 +553,16 @@ async fn start_probe_batch(
                             matches!(line, plugin_engine::runtime::MetricLine::Badge { label, .. } if label == "Error")
                         });
                         if has_error {
-                            log::warn!("probe {} completed with error", plugin_id);
+                            log::warn!(
+                                "probe {} account {} completed with error",
+                                provider_id,
+                                account_id
+                            );
                         } else {
                             log::info!(
-                                "probe {} completed ok ({} lines)",
-                                plugin_id,
+                                "probe {} account {} completed ok ({} lines)",
+                                provider_id,
+                                account_id,
                                 output.lines.len()
                             );
                             local_http_api::cache_successful_output(&output);
@@ -490,7 +576,11 @@ async fn start_probe_batch(
                         );
                     }
                     Err(_) => {
-                        log::error!("probe {} panicked", plugin_id);
+                        log::error!(
+                            "probe {} account {} panicked",
+                            provider_id,
+                            account_id
+                        );
                     }
                 }
 
@@ -639,9 +729,108 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
                     .collect(),
                 primary_candidates,
                 weekly_candidate,
+                accounts_supported: plugin.manifest.accounts,
             }
         })
         .collect()
+}
+
+#[tauri::command]
+fn list_accounts(state: tauri::State<'_, Mutex<AppState>>) -> Vec<accounts::ProviderAccount> {
+    let (plugins, app_data_dir) = {
+        let locked = state.lock().expect("plugin state poisoned");
+        (locked.plugins.clone(), locked.app_data_dir.clone())
+    };
+    accounts::list_accounts(&plugins, &app_data_dir)
+}
+
+#[tauri::command]
+fn discover_accounts(
+    state: tauri::State<'_, Mutex<AppState>>,
+    provider_id: String,
+) -> Vec<accounts::DiscoveredAccount> {
+    let (plugins, app_data_dir, app_version) = {
+        let locked = state.lock().expect("plugin state poisoned");
+        (
+            locked.plugins.clone(),
+            locked.app_data_dir.clone(),
+            locked.app_version.clone(),
+        )
+    };
+    let Some(plugin) = plugins
+        .iter()
+        .find(|plugin| plugin.manifest.id == provider_id)
+    else {
+        log::warn!("discover_accounts: unknown provider '{}'", provider_id);
+        return Vec::new();
+    };
+    accounts::discover_accounts(plugin, &app_data_dir, &app_version)
+}
+
+#[tauri::command]
+fn add_account(
+    state: tauri::State<'_, Mutex<AppState>>,
+    input: accounts::AddAccountInput,
+) -> Result<accounts::ProviderAccount, String> {
+    let (plugins, app_data_dir) = {
+        let locked = state.lock().map_err(|e| e.to_string())?;
+        (locked.plugins.clone(), locked.app_data_dir.clone())
+    };
+    let plugin = plugins
+        .iter()
+        .find(|plugin| plugin.manifest.id == input.provider_id)
+        .ok_or_else(|| "Provider not found.".to_string())?;
+    let store = accounts::KeyringSecretStore;
+    accounts::add_account(plugin, &app_data_dir, &store, input)
+}
+
+#[tauri::command]
+fn update_account(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+    label: Option<String>,
+    enabled: Option<bool>,
+) -> Result<accounts::ProviderAccount, String> {
+    let app_data_dir = {
+        let locked = state.lock().map_err(|e| e.to_string())?;
+        locked.app_data_dir.clone()
+    };
+    accounts::update_account(&app_data_dir, &id, label, enabled)
+}
+
+#[tauri::command]
+fn remove_account(
+    state: tauri::State<'_, Mutex<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    let app_data_dir = {
+        let locked = state.lock().map_err(|e| e.to_string())?;
+        locked.app_data_dir.clone()
+    };
+    let store = accounts::KeyringSecretStore;
+    accounts::remove_account(&app_data_dir, &id, &store)
+}
+
+#[tauri::command]
+fn capture_account(
+    state: tauri::State<'_, Mutex<AppState>>,
+    provider_id: String,
+    label: Option<String>,
+) -> Result<accounts::ProviderAccount, String> {
+    let (plugins, app_data_dir, app_version) = {
+        let locked = state.lock().map_err(|e| e.to_string())?;
+        (
+            locked.plugins.clone(),
+            locked.app_data_dir.clone(),
+            locked.app_version.clone(),
+        )
+    };
+    let plugin = plugins
+        .iter()
+        .find(|plugin| plugin.manifest.id == provider_id)
+        .ok_or_else(|| "Provider not found.".to_string())?;
+    let store = accounts::KeyringSecretStore;
+    accounts::capture_account(plugin, &app_data_dir, &app_version, label, &store)
 }
 
 /// Runs the one-time QuotaQuack/OpenUsage → QuackQuota data migration (see
@@ -700,6 +889,7 @@ pub fn run() {
             panel::show_panel(app);
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(
@@ -736,6 +926,12 @@ pub fn run() {
             open_devtools,
             start_probe_batch,
             list_plugins,
+            list_accounts,
+            discover_accounts,
+            add_account,
+            update_account,
+            remove_account,
+            capture_account,
             get_cached_usage,
             get_log_path,
             provider_credentials::has_provider_api_key,
@@ -931,9 +1127,110 @@ pub fn run() {
 mod tests {
     use super::{
         DAILY_ACTIVE_TRACKED_DAY_KEY, MAX_CONCURRENT_PROBES, probe_worker_count,
-        seconds_until_next_utc_day, should_track_daily_active,
+        seconds_until_next_utc_day, select_probe_jobs, should_track_daily_active,
     };
+    use crate::accounts::{AccountKind, ProviderAccount};
     use time::{Date, Month, PrimitiveDateTime, Time};
+
+    fn test_loaded_plugin(id: &str) -> crate::plugin_engine::manifest::LoadedPlugin {
+        crate::plugin_engine::manifest::LoadedPlugin {
+            manifest: crate::plugin_engine::manifest::PluginManifest {
+                schema_version: 1,
+                id: id.to_string(),
+                name: id.to_string(),
+                version: "0.0.0".to_string(),
+                entry: "plugin.js".to_string(),
+                icon: "icon.svg".to_string(),
+                brand_color: None,
+                lines: vec![],
+                links: vec![],
+                accounts: true,
+            },
+            plugin_dir: std::path::PathBuf::from("."),
+            entry_script: String::new(),
+            icon_data_url: String::new(),
+        }
+    }
+
+    fn test_provider_account(
+        id: &str,
+        provider_id: &str,
+        kind: AccountKind,
+        enabled: bool,
+    ) -> ProviderAccount {
+        ProviderAccount {
+            id: id.to_string(),
+            provider_id: provider_id.to_string(),
+            kind,
+            display_label: id.to_string(),
+            config_dir: None,
+            label: None,
+            enabled,
+            identity: None,
+            fixture: None,
+        }
+    }
+
+    #[test]
+    fn probe_job_selection_covers_plugin_and_account_ids() {
+        let plugins = vec![test_loaded_plugin("claude"), test_loaded_plugin("codex")];
+        let provider_accounts = vec![
+            test_provider_account("claude", "claude", AccountKind::Default, true),
+            test_provider_account("codex", "codex", AccountKind::Default, true),
+            test_provider_account("claude:extra001", "claude", AccountKind::Folder, true),
+            test_provider_account("claude:disabled", "claude", AccountKind::Folder, false),
+            test_provider_account("codex:extra001", "codex", AccountKind::Vault, true),
+        ];
+
+        let all = select_probe_jobs(&plugins, &provider_accounts, None, None);
+        let all_ids: Vec<_> = all.iter().map(|(_, account)| account.id.as_str()).collect();
+        assert_eq!(
+            all_ids,
+            vec![
+                "claude",
+                "codex",
+                "claude:extra001",
+                "codex:extra001"
+            ]
+        );
+
+        let plugin_ids = vec!["codex".to_string(), "claude".to_string(), "codex".to_string()];
+        let by_plugin =
+            select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), None);
+        let plugin_job_ids: Vec<_> = by_plugin
+            .iter()
+            .map(|(_, account)| account.id.as_str())
+            .collect();
+        assert_eq!(
+            plugin_job_ids,
+            vec!["codex", "codex:extra001", "claude", "claude:extra001"]
+        );
+
+        let account_ids = vec![
+            "claude:extra001".to_string(),
+            "claude:disabled".to_string(),
+            "codex".to_string(),
+            "unknown:account".to_string(),
+            "claude:extra001".to_string(),
+        ];
+        let by_account =
+            select_probe_jobs(&plugins, &provider_accounts, Some(&plugin_ids), Some(&account_ids));
+        let account_job_ids: Vec<_> = by_account
+            .iter()
+            .map(|(_, account)| account.id.as_str())
+            .collect();
+        assert_eq!(account_job_ids, vec!["claude:extra001", "codex"]);
+
+        // Empty account_ids falls back to the plugin_ids behavior.
+        let empty_accounts: Vec<String> = vec![];
+        let fallback = select_probe_jobs(
+            &plugins,
+            &provider_accounts,
+            Some(&plugin_ids),
+            Some(&empty_accounts),
+        );
+        assert_eq!(fallback.len(), 4);
+    }
 
     #[test]
     fn should_track_when_no_previous_day() {

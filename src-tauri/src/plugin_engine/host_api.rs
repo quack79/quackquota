@@ -664,6 +664,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_http(ctx, &host, plugin_id, deadline)?;
     inject_keychain(ctx, &host, plugin_id)?;
     inject_provider_credentials(ctx, &host, plugin_id)?;
+    inject_accounts(ctx, &host, plugin_id, app_data_dir)?;
     inject_sqlite(ctx, &host)?;
     inject_ls(ctx, &host, plugin_id)?;
     inject_ccusage(ctx, &host, plugin_id, deadline)?;
@@ -692,6 +693,55 @@ fn inject_provider_credentials<'js>(
         )?,
     )?;
     host.set("credentials", credentials)?;
+    Ok(())
+}
+
+fn inject_accounts<'js>(
+    ctx: &Ctx<'js>,
+    host: &Object<'js>,
+    plugin_id: &str,
+    app_data_dir: &PathBuf,
+) -> rquickjs::Result<()> {
+    let accounts = Object::new(ctx.clone())?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "readSecret",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, account_id: String| -> rquickjs::Result<Option<String>> {
+                crate::accounts::read_vault_secret(
+                    &pid,
+                    &account_id,
+                    &data_dir,
+                    &crate::accounts::KeyringSecretStore,
+                )
+                .map_err(|message| Exception::throw_message(&ctx_inner, &message))
+            },
+        )?,
+    )?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "writeSecret",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, account_id: String, text: String| -> rquickjs::Result<()> {
+                crate::accounts::write_vault_secret(
+                    &pid,
+                    &account_id,
+                    &text,
+                    &data_dir,
+                    &crate::accounts::KeyringSecretStore,
+                )
+                .map_err(|message| Exception::throw_message(&ctx_inner, &message))
+            },
+        )?,
+    )?;
+
+    host.set("accounts", accounts)?;
     Ok(())
 }
 
@@ -4995,6 +5045,86 @@ wait
             !pid_exists(descendant_pid),
             "descendant process should be killed with ccusage process group"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_accounts_api_validates_before_touching_keyring() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "quackquota-host-accounts-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(
+            dir.join("accounts.json"),
+            r#"{
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "claude:fold0001",
+                        "providerId": "claude",
+                        "kind": "folder",
+                        "configDir": "~/.claude",
+                        "enabled": true
+                    },
+                    {
+                        "id": "claude:vault001",
+                        "providerId": "claude",
+                        "kind": "vault",
+                        "enabled": true
+                    }
+                ],
+                "defaultIdentities": {}
+            }"#,
+        )
+        .expect("write accounts file");
+
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            inject_host_api(&ctx, "claude", &dir, "0.0.0").expect("inject host api");
+            let globals = ctx.globals();
+            let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
+            let host: Object = probe_ctx.get("host").expect("host");
+            let accounts: Object = host.get("accounts").expect("accounts");
+            let _read: Function = accounts.get("readSecret").expect("readSecret");
+            let _write: Function = accounts.get("writeSecret").expect("writeSecret");
+
+            let eval_error = |js: &str| -> String {
+                ctx.eval::<String, _>(js.as_bytes()).expect("eval")
+            };
+            let unknown = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:missing"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(unknown, "no-error");
+            let non_vault = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:fold0001"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(non_vault, "no-error");
+            let non_vault_write = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.writeSecret("claude:fold0001", "x"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(non_vault_write, "no-error");
+        });
+
+        // A provider mismatch is rejected during metadata validation too, so the
+        // keyring is never consulted for another provider's vault account.
+        let ctx2 = Context::full(&rt).expect("context");
+        ctx2.with(|ctx| {
+            inject_host_api(&ctx, "codex", &dir, "0.0.0").expect("inject host api");
+            let wrong_provider: String = ctx
+                .eval(
+                    r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:vault001"); return "no-error"; } catch (e) { return String(e); } })()"#,
+                )
+                .expect("eval");
+            assert_ne!(wrong_provider, "no-error");
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

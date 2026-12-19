@@ -29,7 +29,7 @@ describe("useProbeRefreshActions", () => {
     act(() => result.current.handleRetryPlugin("openrouter"))
     expect(startBatch).not.toHaveBeenCalled()
     act(() => result.current.handleRetryPlugin("openrouter", true))
-    expect(startBatch).toHaveBeenCalledWith(["openrouter"])
+    expect(startBatch).toHaveBeenCalledWith(undefined, ["openrouter"])
   })
 
   beforeEach(() => {
@@ -61,7 +61,7 @@ describe("useProbeRefreshActions", () => {
     })
 
     expect(setLoadingForPlugins).toHaveBeenCalledWith(["codex"])
-    expect(startBatch).toHaveBeenCalledWith(["codex"])
+    expect(startBatch).toHaveBeenCalledWith(undefined, ["codex"])
     expect(manualRefreshIdsRef.current.has("codex")).toBe(true)
   })
 
@@ -160,7 +160,7 @@ describe("useProbeRefreshActions", () => {
     })
 
     expect(startBatch).toHaveBeenCalledTimes(1)
-    expect(startBatch).toHaveBeenCalledWith(["cool"])
+    expect(startBatch).toHaveBeenCalledWith(undefined, ["cool"])
     nowSpy.mockRestore()
   })
 

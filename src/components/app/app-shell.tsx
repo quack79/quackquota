@@ -22,6 +22,11 @@ import { useAppUpdate } from "@/hooks/use-app-update"
 import { useBalanceWindowPreferences } from "@/hooks/app/use-balance-window-preferences"
 import { useNowTicker } from "@/hooks/use-now-ticker"
 import {
+  getDisplayPluginKey,
+  getRowAccountLabel,
+  isExtraAccount,
+} from "@/lib/accounts"
+import {
   formatRefreshCooldown,
   getRefreshCooldownRemainingMs,
   getRefreshEligibility,
@@ -197,7 +202,10 @@ export function AppShell({
       title = "Welcome"
     } else {
       title = "Usage"
-      subtitle = `${displayPlugins.length} providers · ${
+      const rowUnit = displayPlugins.some((plugin) => isExtraAccount(plugin))
+        ? "accounts"
+        : "providers"
+      subtitle = `${displayPlugins.length} ${rowUnit} · ${
         attentionCount ? `${attentionCount} need attention` : "All checked"
       }`
       actions = (
@@ -236,7 +244,16 @@ export function AppShell({
     backLabel = "Usage"
   } else {
     title = selectedPlugin?.meta.name ?? "Provider"
-    subtitle = selectedPlugin ? pluginSubtitle(selectedPlugin) : undefined
+    subtitle = selectedPlugin
+      ? [
+          isExtraAccount(selectedPlugin)
+            ? getRowAccountLabel(selectedPlugin)
+            : null,
+          pluginSubtitle(selectedPlugin),
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(" · ") || undefined
+      : undefined
     onBack = () => setActiveView("home")
     backLabel = "Usage"
     if (selectedPlugin) {
@@ -258,7 +275,7 @@ export function AppShell({
           }
           title={cooldownLabel ?? "Refresh provider"}
           disabled={!eligibility.eligible}
-          onClick={() => appContentProps.onRetryPlugin(plugin.meta.id)}
+          onClick={() => appContentProps.onRetryPlugin(getDisplayPluginKey(plugin))}
         >
           {coolingDown ? (
             <Hourglass className="h-4 w-4" aria-hidden="true" />

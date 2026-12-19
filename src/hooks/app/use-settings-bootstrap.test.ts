@@ -304,4 +304,91 @@ describe("useSettingsBootstrap", () => {
       expect(args.startBatch).toHaveBeenCalledWith(["devin"])
     })
   })
+
+  it("loads accounts and seeds loading for enabled extra accounts", async () => {
+    const accounts = [
+      {
+        id: "codex",
+        providerId: "codex",
+        kind: "default",
+        displayLabel: "Current login",
+        enabled: true,
+      },
+      {
+        id: "codex:abcd1234",
+        providerId: "codex",
+        kind: "folder",
+        displayLabel: "Work",
+        configDir: "C:\\work\\.codex",
+        enabled: true,
+      },
+      {
+        id: "codex:beef5678",
+        providerId: "codex",
+        kind: "vault",
+        displayLabel: "Paused",
+        enabled: false,
+      },
+    ]
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "codex",
+            name: "Codex",
+            iconUrl: "/codex.svg",
+            brandColor: "#000000",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") return accounts
+      return null
+    })
+    normalizePluginSettingsMock.mockImplementation((stored) => stored)
+    arePluginSettingsEqualMock.mockReturnValue(true)
+    const args = { ...createArgs(), setAccounts: vi.fn() }
+
+    renderHook(() => useSettingsBootstrap(args as never))
+
+    await waitFor(() => {
+      expect(args.setAccounts).toHaveBeenCalledWith(accounts)
+      expect(args.setLoadingForPlugins).toHaveBeenCalledWith([
+        "codex",
+        "codex:abcd1234",
+      ])
+      expect(args.startBatch).toHaveBeenCalledWith(["codex"])
+    })
+  })
+
+  it("falls back to no accounts when list_accounts fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "codex",
+            name: "Codex",
+            iconUrl: "/codex.svg",
+            brandColor: "#000000",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") throw new Error("no registry")
+      return null
+    })
+    const args = { ...createArgs(), setAccounts: vi.fn() }
+
+    renderHook(() => useSettingsBootstrap(args as never))
+
+    await waitFor(() => {
+      expect(args.setAccounts).toHaveBeenCalledWith([])
+      expect(args.startBatch).toHaveBeenCalledWith(["codex"])
+    })
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
 })

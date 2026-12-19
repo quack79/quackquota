@@ -336,3 +336,103 @@ describe("OverviewPage", () => {
     useAppPreferencesStore.getState().setBalanceCurrency("USD")
   })
 })
+
+describe("OverviewPage multi-account rows", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    useAppPreferencesStore.getState().resetState()
+    useAppUiStore.getState().resetState()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function claudeRows() {
+    const defaultData = {
+      providerId: "claude",
+      displayName: "Claude",
+      iconUrl: "claude.svg",
+      lines: [progressLine("Session", 40, 100, future(2 * 3600_000))],
+    }
+    const workData = {
+      providerId: "claude",
+      displayName: "Claude",
+      iconUrl: "claude.svg",
+      lines: [progressLine("Session", 80, 100, future(2 * 3600_000))],
+      accountId: "claude:abcd1234",
+      accountLabel: "Work",
+    }
+    const base = createPlugin({
+      id: "claude",
+      name: "Claude",
+      primaryCandidates: ["Session"],
+    })
+    const defaultRow: DisplayPluginState = {
+      ...base,
+      accountKey: "claude",
+      account: {
+        id: "claude",
+        providerId: "claude",
+        kind: "default",
+        displayLabel: "Current login",
+        enabled: true,
+      },
+      data: defaultData,
+    }
+    const workRow: DisplayPluginState = {
+      ...base,
+      accountKey: "claude:abcd1234",
+      account: {
+        id: "claude:abcd1234",
+        providerId: "claude",
+        kind: "folder",
+        displayLabel: "Work",
+        configDir: "C:\\Users\\me\\.claude-work",
+        enabled: true,
+      },
+      data: workData,
+    }
+    return [defaultRow, workRow]
+  }
+
+  it("groups two accounts under a provider heading and selects account rows", () => {
+    const onSelectProvider = vi.fn()
+    const rows = claudeRows()
+    render(
+      <OverviewPage
+        {...createProps({ plugins: rows, onSelectProvider })}
+      />
+    )
+
+    expect(screen.getByText("2 accounts")).toBeInTheDocument()
+    const defaultButton = screen.getByRole("button", {
+      name: /^Claude, Current login, Available, 60% left/,
+    })
+    const workButton = screen.getByRole("button", {
+      name: /^Claude, Work, Available, 20% left/,
+    })
+    expect(defaultButton).toHaveAttribute("data-quota-provider", "claude")
+    expect(workButton).toHaveAttribute("data-quota-provider", "claude:abcd1234")
+    expect(defaultButton).toHaveTextContent("Current login")
+    expect(workButton).toHaveTextContent("Work")
+    expect(screen.getByText("60% left")).toBeInTheDocument()
+    expect(screen.getByText("20% left")).toBeInTheDocument()
+
+    fireEvent.click(workButton)
+    expect(onSelectProvider).toHaveBeenCalledWith("claude:abcd1234")
+  })
+
+  it("keeps a single default account row unchanged even with account metadata", () => {
+    const rows = claudeRows()
+    render(
+      <OverviewPage {...createProps({ plugins: [rows[0]!] })} />
+    )
+
+    expect(screen.queryByText("2 accounts")).toBeNull()
+    expect(screen.queryByText("Current login")).toBeNull()
+    const row = screen.getByRole("button", { name: /^Claude, Available, 60% left/ })
+    expect(row).toHaveTextContent("Claude")
+  })
+})

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event"
 import { getCurrentWindow, PhysicalSize, currentMonitor } from "@tauri-apps/api/window"
 import type { ActiveView } from "@/lib/view-types"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
+import { getDisplayPluginKey } from "@/lib/accounts"
 
 // 440 px card + 12 px padding on each side of the panel container.
 const PANEL_WIDTH = 464
@@ -136,7 +137,10 @@ export function usePanel({
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
       if (isEditableTarget(event.target)) return
 
-      const views: ActiveView[] = ["home", ...displayPlugins.map((plugin) => plugin.meta.id)]
+      const views: ActiveView[] = [
+        "home",
+        ...displayPlugins.map((plugin) => getDisplayPluginKey(plugin)),
+      ]
 
       let nextView: ActiveView
       if (NON_PROVIDER_VIEWS[activeView] === true || !views.includes(activeView)) {

@@ -366,3 +366,71 @@ describe("SettingsPage System tab", () => {
     expect(onShowAbout).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("SettingsPage provider accounts", () => {
+  it("shows the Accounts section only for providers that support accounts", async () => {
+    render(
+      <SettingsPage
+        {...createProps({
+          plugins: [
+            {
+              id: "claude",
+              name: "Claude",
+              enabled: true,
+              iconUrl: "/claude.svg",
+              accountsSupported: true,
+            },
+            { id: "beta", name: "Beta", enabled: true, iconUrl: "/beta.svg" },
+          ],
+          accounts: [
+            {
+              id: "claude",
+              providerId: "claude",
+              kind: "default",
+              displayLabel: "Current login",
+              enabled: true,
+            },
+          ],
+          onAddAccount: vi.fn(),
+          onUpdateAccount: vi.fn(),
+          onRemoveAccount: vi.fn(),
+          onCaptureAccount: vi.fn(),
+          onDiscoverAccounts: vi.fn(),
+        })}
+      />
+    )
+    await openTab("Providers")
+
+    expect(screen.getByText("Accounts")).toBeInTheDocument()
+    expect(
+      screen.getByRole("group", { name: "Claude accounts" })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("group", { name: "Beta accounts" })).toBeNull()
+  })
+
+  it("wires provider account actions through to SettingsPage", async () => {
+    const onCaptureAccount = vi.fn().mockResolvedValue(undefined)
+    render(
+      <SettingsPage
+        {...createProps({
+          plugins: [
+            {
+              id: "claude",
+              name: "Claude",
+              enabled: true,
+              iconUrl: "/claude.svg",
+              accountsSupported: true,
+            },
+          ],
+          accounts: [],
+          onCaptureAccount,
+        })}
+      />
+    )
+    await openTab("Providers")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save current login" })
+    )
+    expect(onCaptureAccount).toHaveBeenCalledWith("claude")
+  })
+})

@@ -85,7 +85,7 @@
     return ctx.util.tryParseJson(decoded)
   }
 
-  function resolveAuthPaths(ctx) {
+  function resolveDefaultAuthPaths(ctx) {
     const codexHome = readCodexHome(ctx)
 
     // If CODEX_HOME is set, use it
@@ -94,6 +94,70 @@
     }
 
     return CONFIG_AUTH_PATHS.map((basePath) => joinPath(basePath, AUTH_FILE))
+  }
+
+  function resolveAuthPaths(ctx) {
+    const account = ctx.account
+    if (account && typeof account === "object") {
+      if (account.kind === "folder") {
+        const configDir =
+          typeof account.configDir === "string" ? account.configDir.trim() : ""
+        return configDir ? [joinPath(configDir, AUTH_FILE)] : []
+      }
+      return []
+    }
+    return resolveDefaultAuthPaths(ctx)
+  }
+
+  function readNonEmptyString(value) {
+    if (typeof value !== "string") return null
+    const trimmed = value.trim()
+    return trimmed ? trimmed : null
+  }
+
+  function decodeIdTokenPayload(ctx, idToken) {
+    if (typeof idToken !== "string" || !idToken) return null
+    if (!ctx.jwt || typeof ctx.jwt.decodePayload !== "function") return null
+    try {
+      const payload = ctx.jwt.decodePayload(idToken)
+      return payload && typeof payload === "object" ? payload : null
+    } catch {
+      return null
+    }
+  }
+
+  function buildAccountIdentity(ctx, auth) {
+    const tokens =
+      auth && auth.tokens && typeof auth.tokens === "object" ? auth.tokens : {}
+    const payload = decodeIdTokenPayload(ctx, tokens.id_token)
+    const email = payload ? readNonEmptyString(payload.email) : null
+    const sub = payload ? readNonEmptyString(payload.sub) : null
+    const namedOrg = payload
+      ? readNonEmptyString(payload.organization && payload.organization.name)
+      : null
+    const organization = payload
+      ? readNonEmptyString(payload.org_name) || namedOrg
+      : null
+    const payloadAccountId = payload ? readNonEmptyString(payload.account_id) : null
+    const key =
+      readNonEmptyString(tokens.account_id) ||
+      sub ||
+      payloadAccountId ||
+      email
+
+    if (!key && !email) return null
+
+    const identity = {}
+    if (key) identity.key = key
+    if (email) identity.email = email
+    if (organization) identity.organization = organization
+    return identity
+  }
+
+  function parseVaultAuth(ctx, credentialsText) {
+    if (typeof credentialsText !== "string" || !credentialsText) return null
+    const auth = tryParseAuthJson(ctx, credentialsText)
+    return hasTokenLikeAuth(auth) ? auth : null
   }
 
   function hasTokenLikeAuth(auth) {
@@ -142,6 +206,20 @@
     const auth = authState && authState.auth ? authState.auth : null
     if (!auth) return false
 
+    if (authState.source === "vault") {
+      const accountId = ctx.account && ctx.account.id
+      if (
+        !accountId ||
+        !ctx.host.accounts ||
+        typeof ctx.host.accounts.writeSecret !== "function"
+      ) {
+        ctx.host.log.warn("vault secret write unsupported in this host")
+        return false
+      }
+      ctx.host.accounts.writeSecret(accountId, JSON.stringify(auth))
+      return true
+    }
+
     if (authState.source === "file" && authState.authPath) {
       ctx.host.fs.writeText(authState.authPath, JSON.stringify(auth, null, 2))
       return true
@@ -160,8 +238,8 @@
     return false
   }
 
-  function loadFileAuthCandidates(ctx) {
-    const authPaths = resolveAuthPaths(ctx)
+  function loadFileAuthCandidates(ctx, explicitAuthPaths) {
+    const authPaths = explicitAuthPaths || resolveAuthPaths(ctx)
     const candidates = []
     const missingPaths = []
     for (const authPath of authPaths) {
@@ -513,7 +591,15 @@
     const d = since.getDate()
     const sinceStr = "" + y + (m < 10 ? "0" : "") + m + (d < 10 ? "0" : "") + d
     const queryOpts = { provider: "codex", since: sinceStr }
-    const codexHome = readCodexHome(ctx)
+    const account = ctx.account
+    const accountConfigDir =
+      account &&
+      typeof account === "object" &&
+      account.kind === "folder" &&
+      typeof account.configDir === "string"
+        ? account.configDir.trim()
+        : ""
+    const codexHome = accountConfigDir || readCodexHome(ctx)
     if (codexHome) {
       queryOpts.homePath = codexHome
     }
@@ -1043,7 +1129,10 @@
         lines.push(ctx.line.badge({ label: "Status", text: "No usage data", color: "#a3a3a3" }))
       }
 
-      return { plan: plan, lines: lines }
+      const result = { plan: plan, lines: lines }
+      const account = buildAccountIdentity(ctx, authState.auth)
+      if (account) result.account = account
+      return result
     }
 
     if (auth.OPENAI_API_KEY) {
@@ -1054,6 +1143,18 @@
   }
 
   function probe(ctx) {
+    const account = ctx.account
+    const hasAccount = !!(account && typeof account === "object")
+
+    if (hasAccount && account.kind === "vault") {
+      const auth = parseVaultAuth(ctx, account.credentialsText)
+      if (!auth) {
+        ctx.host.log.error("probe failed: vault credentials invalid")
+        throw ERR_NOT_LOGGED_IN
+      }
+      return probeWithAuthState(ctx, { auth, authPath: null, source: "vault" })
+    }
+
     const fileAuth = loadFileAuthCandidates(ctx)
     let lastAuthFallbackError = null
     for (let i = 0; i < fileAuth.candidates.length; i++) {
@@ -1069,14 +1170,16 @@
       }
     }
 
-    const keychainAuth = loadAuthFromKeychain(ctx)
-    if (keychainAuth) {
-      try {
-        return probeWithAuthState(ctx, keychainAuth)
-      } catch (e) {
-        if (!isAuthFallbackError(e)) throw e
-        lastAuthFallbackError = e
-        ctx.host.log.warn("keychain auth failed: " + String(e))
+    if (!hasAccount) {
+      const keychainAuth = loadAuthFromKeychain(ctx)
+      if (keychainAuth) {
+        try {
+          return probeWithAuthState(ctx, keychainAuth)
+        } catch (e) {
+          if (!isAuthFallbackError(e)) throw e
+          lastAuthFallbackError = e
+          ctx.host.log.warn("keychain auth failed: " + String(e))
+        }
       }
     }
 
@@ -1090,5 +1193,80 @@
     throw ERR_NOT_LOGGED_IN
   }
 
-  globalThis.__openusage_plugin = { id: "codex", probe }
+  function discoverAccounts(ctx) {
+    const results = []
+    const seen = {}
+    const activeDirs = {}
+    const codexHome = readCodexHome(ctx)
+    if (codexHome) {
+      activeDirs[normalizeAccountPath(codexHome)] = true
+    } else {
+      activeDirs[normalizeAccountPath("~/.codex")] = true
+      activeDirs[normalizeAccountPath("~/.config/codex")] = true
+    }
+
+    const addCandidate = (configDir, name) => {
+      try {
+        const normalized = normalizeAccountPath(configDir)
+        if (!normalized || activeDirs[normalized] || seen[normalized]) return
+        if (!ctx.host.fs.exists(joinPath(configDir, AUTH_FILE))) return
+        seen[normalized] = true
+        const trimmedName = String(name || "").replace(/^\.+/, "") || "Account"
+        results.push({ configDir: configDir, label: trimmedName })
+      } catch (e) {
+        ctx.host.log.warn("account discovery check failed: " + String(e))
+      }
+    }
+
+    const scan = (parentDir, configBase, prefix) => {
+      if (typeof ctx.host.fs.listDir !== "function") return
+      let entries
+      try {
+        entries = ctx.host.fs.listDir(parentDir)
+      } catch (e) {
+        ctx.host.log.warn("account discovery listDir failed for " + parentDir + ": " + String(e))
+        return
+      }
+      if (!Array.isArray(entries)) return
+      for (let i = 0; i < entries.length; i++) {
+        const name = readNonEmptyString(entries[i])
+        if (!name || !name.startsWith(prefix)) continue
+        addCandidate(joinPath(configBase, name), name)
+      }
+    }
+
+    scan("~", "~", ".codex")
+    scan("~/.config", "~/.config", "codex")
+    return results
+  }
+
+  function normalizeAccountPath(value) {
+    if (typeof value !== "string") return ""
+    let normalized = value.trim().replace(/\\/g, "/")
+    while (normalized.length > 1 && normalized.endsWith("/")) {
+      normalized = normalized.slice(0, -1)
+    }
+    return normalized
+  }
+
+  function captureAccount(ctx) {
+    const fileAuth = loadFileAuthCandidates(ctx, resolveDefaultAuthPaths(ctx))
+    let auth = null
+    if (fileAuth.candidates.length > 0) {
+      auth = fileAuth.candidates[0].auth
+    } else {
+      const keychainAuth = loadAuthFromKeychain(ctx)
+      if (keychainAuth) auth = keychainAuth.auth
+    }
+    if (!auth) {
+      ctx.host.log.error("capture account failed: not logged in")
+      throw ERR_NOT_LOGGED_IN
+    }
+    const result = { credentials: JSON.stringify(auth) }
+    const identity = buildAccountIdentity(ctx, auth)
+    if (identity) result.account = identity
+    return result
+  }
+
+  globalThis.__openusage_plugin = { id: "codex", probe, discoverAccounts, captureAccount }
 })()

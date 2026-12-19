@@ -8,6 +8,10 @@ import { QqButton } from "@/components/qq/qq-button"
 import { LocalTokenChart } from "@/components/quota/local-token-chart"
 import { WindowDetailSection } from "@/components/quota/window-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
+import {
+  getDisplayPluginKey,
+  getRowAccountLabel,
+} from "@/lib/accounts"
 import { formatBalance, type GbpQuote } from "@/lib/gbp-rate"
 import type { MetricLine } from "@/lib/plugin-types"
 import {
@@ -27,6 +31,7 @@ import type {
   ResetTimerDisplayMode,
   TimeFormatMode,
 } from "@/lib/settings"
+import { cn } from "@/lib/utils"
 
 const API_KEY_PROVIDER_IDS: Record<string, true> = {
   openrouter: true,
@@ -35,6 +40,8 @@ const API_KEY_PROVIDER_IDS: Record<string, true> = {
 
 export type ProviderDetailContentProps = {
   plugin: DisplayPluginState
+  accounts?: DisplayPluginState[]
+  onSelectAccount?: (accountKey: string) => void
   now: number
   onRetry?: (credentialsChanged?: boolean) => void
   onBack?: () => void
@@ -96,12 +103,19 @@ function topLineText(
 
 export function ProviderDetailContent(props: ProviderDetailContentProps) {
   // Route state (API key disclosure, pending focus) belongs to one provider;
-  // remount when the active provider changes so nothing carries across.
-  return <ProviderDetailContentForProvider key={props.plugin.meta.id} {...props} />
+  // remount when the active provider or account changes so nothing carries across.
+  return (
+    <ProviderDetailContentForProvider
+      key={getDisplayPluginKey(props.plugin)}
+      {...props}
+    />
+  )
 }
 
 function ProviderDetailContentForProvider({
   plugin,
+  accounts,
+  onSelectAccount,
   now,
   onRetry,
   onBack,
@@ -175,6 +189,35 @@ function ProviderDetailContentForProvider({
 
   return (
     <div className="grid gap-3 px-4 py-3">
+      {accounts && accounts.length > 1 ? (
+        <div
+          role="tablist"
+          aria-label={`${plugin.meta.name} accounts`}
+          className="flex flex-wrap gap-1 rounded-[8px] bg-qq-surface p-1"
+        >
+          {accounts.map((account) => {
+            const key = getDisplayPluginKey(account)
+            const active = key === getDisplayPluginKey(plugin)
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectAccount?.(key)}
+                className={cn(
+                  "min-h-7 min-w-0 flex-1 truncate rounded-[6px] px-2 py-1 text-[12px] font-[640] transition-colors",
+                  active
+                    ? "bg-qq-base text-qq-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                    : "text-qq-muted hover:bg-qq-lift hover:text-qq-ink"
+                )}
+              >
+                {getRowAccountLabel(account)}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
       <div>
         <ProviderErrorNote
           plugin={plugin}

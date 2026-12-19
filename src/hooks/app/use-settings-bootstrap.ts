@@ -5,7 +5,7 @@ import {
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart"
-import type { CachedUsageSnapshot, PluginMeta } from "@/lib/plugin-types"
+import type { CachedUsageSnapshot, PluginMeta, ProviderAccount } from "@/lib/plugin-types"
 import {
   arePluginSettingsEqual,
   DEFAULT_AUTO_UPDATE_INTERVAL,
@@ -49,6 +49,7 @@ import {
 type UseSettingsBootstrapArgs = {
   setPluginSettings: (value: PluginSettings | null) => void
   setPluginsMeta: (value: PluginMeta[]) => void
+  setAccounts?: (value: ProviderAccount[]) => void
   setAutoUpdateInterval: (value: AutoUpdateIntervalMinutes) => void
   setThemeMode: (value: ThemeMode) => void
   setDisplayMode: (value: DisplayMode) => void
@@ -68,6 +69,7 @@ type UseSettingsBootstrapArgs = {
 export function useSettingsBootstrap({
   setPluginSettings,
   setPluginsMeta,
+  setAccounts,
   setAutoUpdateInterval,
   setThemeMode,
   setDisplayMode,
@@ -104,6 +106,16 @@ export function useSettingsBootstrap({
         const availablePlugins = await invoke<PluginMeta[]>("list_plugins")
         if (!isMounted) return
         setPluginsMeta(availablePlugins)
+
+        let loadedAccounts: ProviderAccount[] = []
+        try {
+          const accounts = await invoke<ProviderAccount[]>("list_accounts")
+          loadedAccounts = Array.isArray(accounts) ? accounts : []
+        } catch (error) {
+          console.error("Failed to load accounts:", error)
+        }
+        if (!isMounted) return
+        setAccounts?.(loadedAccounts)
 
         const storedSettings = await loadPluginSettings()
         const migratedSettings = migrateWindsurfToDevin(storedSettings)
@@ -217,7 +229,17 @@ export function useSettingsBootstrap({
           }
 
           const enabledIds = getEnabledPluginIds(normalized)
-          setLoadingForPlugins(enabledIds)
+          const enabledProviderIds = new Set(enabledIds)
+          const enabledAccountIds = loadedAccounts
+            .filter(
+              (account) =>
+                account.kind !== "default" &&
+                account.enabled !== false &&
+                enabledProviderIds.has(account.providerId)
+            )
+            .map((account) => account.id)
+          const loadingIds = [...enabledIds, ...enabledAccountIds]
+          setLoadingForPlugins(loadingIds)
           try {
             await startBatch(enabledIds)
           } catch (error) {
@@ -249,6 +271,7 @@ export function useSettingsBootstrap({
     setRowDensity,
     migrateWindsurfToDevin,
     migrateLegacyTraySettings,
+    setAccounts,
     setPluginSettings,
     setPluginsMeta,
     setResetTimerDisplayMode,

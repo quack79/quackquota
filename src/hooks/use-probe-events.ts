@@ -80,7 +80,7 @@ export function useProbeEvents({ onResult, onBatchComplete }: UseProbeEventsOpti
     }
   }, [onBatchComplete, onResult])
 
-  const startBatch = useCallback(async (pluginIds?: string[]) => {
+  const startBatch = useCallback(async (pluginIds?: string[], accountIds?: string[]) => {
     // Wait for listeners to be ready before starting the batch
     if (listenersReadyRef.current) {
       await listenersReadyRef.current
@@ -92,9 +92,13 @@ export function useProbeEvents({ onResult, onBatchComplete }: UseProbeEventsOpti
         : `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
     activeBatchIds.current.add(batchId)
-    const args = pluginIds
-      ? { batchId, pluginIds }
-      : { batchId }
+    const args: {
+      batchId: string
+      pluginIds?: string[]
+      accountIds?: string[]
+    } = { batchId }
+    if (pluginIds !== undefined) args.pluginIds = pluginIds
+    if (accountIds !== undefined) args.accountIds = accountIds
     try {
       const result = await invoke<ProbeBatchStarted>("start_probe_batch", args)
       return result.pluginIds

@@ -13,6 +13,7 @@ import { useTrayIcon } from "@/hooks/app/use-tray-icon"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
+import { useAccountActions } from "@/hooks/app/use-account-actions"
 
 const TRAY_PROBE_DEBOUNCE_MS = 500
 
@@ -32,12 +33,16 @@ function App() {
     setPluginsMeta,
     pluginSettings,
     setPluginSettings,
+    accounts,
+    setAccounts,
   } = useAppPluginStore(
     useShallow((state) => ({
       pluginsMeta: state.pluginsMeta,
       setPluginsMeta: state.setPluginsMeta,
       pluginSettings: state.pluginSettings,
       setPluginSettings: state.setPluginSettings,
+      accounts: state.accounts,
+      setAccounts: state.setAccounts,
     }))
   )
 
@@ -119,6 +124,7 @@ function App() {
   const { applyStartOnLogin } = useSettingsBootstrap({
     setPluginSettings,
     setPluginsMeta,
+    setAccounts,
     setAutoUpdateInterval,
     setThemeMode,
     setDisplayMode,
@@ -187,12 +193,21 @@ function App() {
     pluginsMeta,
   })
 
+  const {
+    onAddAccount,
+    onCaptureAccount,
+    onUpdateAccount,
+    onRemoveAccount,
+    onDiscoverAccounts,
+  } = useAccountActions({ setAccounts, startBatch })
+
   const { displayPlugins, selectedPlugin } = useAppPluginViews({
     activeView,
     setActiveView,
     pluginSettings,
     pluginsMeta,
     pluginStates,
+    accounts,
   })
 
   return (
@@ -203,6 +218,12 @@ function App() {
       autoUpdateNextAt={autoUpdateNextAt}
       selectedPlugin={selectedPlugin}
       appContentProps={{
+        accounts,
+        onAddAccount,
+        onUpdateAccount,
+        onRemoveAccount,
+        onCaptureAccount,
+        onDiscoverAccounts,
         onRetryPlugin: handleRetryPlugin,
         onReorder: handleReorder,
         onToggle: handleToggle,

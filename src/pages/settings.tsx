@@ -9,6 +9,15 @@ import { ProviderBrand } from "@/components/qq/provider-brand";
 import { QqButton } from "@/components/qq/qq-button";
 import { QqCheckbox, QqInput, QqSelect } from "@/components/qq/qq-controls";
 import { GlobalShortcutSection } from "@/components/global-shortcut-section";
+import {
+  ProviderAccounts,
+  type AccountUpdatePatch,
+} from "@/components/provider-accounts";
+import type {
+  AddAccountInput,
+  DiscoveredAccount,
+  ProviderAccount,
+} from "@/lib/plugin-types";
 import { getBarFillLayout, getTrayIconSizePx } from "@/lib/tray-bars-icon";
 import {
   AUTO_UPDATE_OPTIONS,
@@ -36,6 +45,7 @@ interface PluginConfig {
   enabled: boolean;
   iconUrl?: string;
   brandColor?: string;
+  accountsSupported?: boolean;
 }
 
 type SettingsTab = "Display" | "Providers" | "Tray" | "System";
@@ -229,6 +239,12 @@ function moveItem<T>(items: T[], from: number, to: number): T[] {
 
 interface SettingsPageProps {
   plugins: PluginConfig[];
+  accounts?: ProviderAccount[];
+  onAddAccount?: (input: AddAccountInput) => Promise<unknown>;
+  onUpdateAccount?: (id: string, patch: AccountUpdatePatch) => Promise<unknown>;
+  onRemoveAccount?: (id: string) => Promise<unknown>;
+  onCaptureAccount?: (providerId: string, label?: string | null) => Promise<unknown>;
+  onDiscoverAccounts?: (providerId: string) => Promise<DiscoveredAccount[]>;
   onReorder: (orderedIds: string[]) => void;
   onToggle: (id: string) => void;
   autoUpdateInterval: AutoUpdateIntervalMinutes;
@@ -256,6 +272,12 @@ interface SettingsPageProps {
 
 export function SettingsPage({
   plugins,
+  accounts = [],
+  onAddAccount,
+  onUpdateAccount,
+  onRemoveAccount,
+  onCaptureAccount,
+  onDiscoverAccounts,
   onReorder,
   onToggle,
   autoUpdateInterval,
@@ -419,38 +441,54 @@ export function SettingsPage({
                 return (
                   <div
                     key={plugin.id}
-                    className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-[5px] border-b border-qq-line py-[9px] text-[12px]"
+                    className="border-b border-qq-line"
                   >
-                    <label
-                      htmlFor={checkboxId}
-                      className="flex min-w-0 cursor-pointer items-center gap-[5px] font-[640]"
-                    >
-                      <ProviderBrand iconUrl={plugin.iconUrl} brandColor={plugin.brandColor} />
-                      <span className={cn("truncate", !plugin.enabled && "text-qq-muted")}>
-                        {plugin.name}
-                      </span>
-                    </label>
-                    <QqButton
-                      variant="icon"
-                      aria-label={`Move ${plugin.name} up`}
-                      disabled={disabledAtStart}
-                      onClick={() => movePlugin(index, -1)}
-                    >
-                      <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                    </QqButton>
-                    <QqButton
-                      variant="icon"
-                      aria-label={`Move ${plugin.name} down`}
-                      disabled={disabledAtEnd}
-                      onClick={() => movePlugin(index, 1)}
-                    >
-                      <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                    </QqButton>
-                    <QqCheckbox
-                      id={checkboxId}
-                      checked={plugin.enabled}
-                      onChange={() => onToggle(plugin.id)}
-                    />
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-[5px] py-[9px] text-[12px]">
+                      <label
+                        htmlFor={checkboxId}
+                        className="flex min-w-0 cursor-pointer items-center gap-[5px] font-[640]"
+                      >
+                        <ProviderBrand iconUrl={plugin.iconUrl} brandColor={plugin.brandColor} />
+                        <span className={cn("truncate", !plugin.enabled && "text-qq-muted")}>
+                          {plugin.name}
+                        </span>
+                      </label>
+                      <QqButton
+                        variant="icon"
+                        aria-label={`Move ${plugin.name} up`}
+                        disabled={disabledAtStart}
+                        onClick={() => movePlugin(index, -1)}
+                      >
+                        <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                      </QqButton>
+                      <QqButton
+                        variant="icon"
+                        aria-label={`Move ${plugin.name} down`}
+                        disabled={disabledAtEnd}
+                        onClick={() => movePlugin(index, 1)}
+                      >
+                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                      </QqButton>
+                      <QqCheckbox
+                        id={checkboxId}
+                        checked={plugin.enabled}
+                        onChange={() => onToggle(plugin.id)}
+                      />
+                    </div>
+                    {plugin.accountsSupported ? (
+                      <ProviderAccounts
+                        providerId={plugin.id}
+                        providerName={plugin.name}
+                        accounts={accounts.filter(
+                          (account) => account.providerId === plugin.id
+                        )}
+                        onAddAccount={onAddAccount}
+                        onUpdateAccount={onUpdateAccount}
+                        onRemoveAccount={onRemoveAccount}
+                        onCaptureAccount={onCaptureAccount}
+                        onDiscoverAccounts={onDiscoverAccounts}
+                      />
+                    ) : null}
                   </div>
                 );
               })
