@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("@/lib/platform", () => ({ isWindows: true }))
+vi.mock("@/lib/platform", () => ({ isWindows: true, isMac: false }))
 
 import { SettingsPage } from "@/pages/settings"
 
@@ -51,5 +51,12 @@ describe("SettingsPage on Windows", () => {
         "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
       )
     ).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "System" }))
+    expect(screen.getByRole("checkbox", { name: "Start with Windows" })).toBeInTheDocument()
+    expect(screen.getByText("Open QuackQuota in the notification area.")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Display" }))
+    expect(screen.getByText("Follow Windows or choose a theme.")).toBeInTheDocument()
   })
 })

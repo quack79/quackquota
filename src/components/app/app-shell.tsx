@@ -33,6 +33,7 @@ import {
 } from "@/lib/refresh-eligibility"
 import { getOverviewMetric, needsAttention, pluginSubtitle } from "@/lib/quota-view"
 import type { OverviewSort } from "@/lib/view-types"
+import { isWindows } from "@/lib/platform"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { cn } from "@/lib/utils"
@@ -109,9 +110,6 @@ export function AppShell({
   // hide-on-blur turns into an instant disappear the moment you grab it.
   // setPosition keeps focus (SWP_NOACTIVATE), so the panel stays put while moving.
   // Gated to Windows — the macOS build is an anchored NSPanel and must not move.
-  const isWindows =
-    typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
-
   const dragSessionRef = useRef<PanelDragSession | null>(null)
   useEffect(() => () => dragSessionRef.current?.cancel(), [])
 

@@ -335,4 +335,30 @@ describe("jetbrains-ai-assistant plugin", () => {
     const quota2 = result2.lines.find((line) => line.label === "Quota")
     expect(quota2 && quota2.periodDurationMs).toBe(4 * 7 * 24 * 60 * 60 * 1000)
   })
+
+  it("discovers quota on macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    const listDir = ctx.host.fs.listDir
+    ctx.host.fs.listDir = vi.fn((path) => listDir(path))
+    ctx.host.fs.writeText(
+      DARWIN_PATH,
+      makeQuotaXml({
+        quotaInfo: { current: "50", maximum: "100", available: "50", until: "2099-01-31T00:00:00Z" },
+        nextRefill: { type: "Known", next: "2099-01-01T00:00:00Z", tariff: { amount: "100", duration: "PT720H" } },
+      })
+    )
+    ctx.host.fs.writeText(
+      LINUX_PATH,
+      makeQuotaXml({
+        quotaInfo: { current: "10", maximum: "100", available: "90", until: "2099-02-01T00:00:00Z" },
+        nextRefill: null,
+      })
+    )
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    const quota = result.lines.find((line) => line.label === "Quota")
+    expect(quota && quota.used).toBe(50)
+    expect(ctx.host.fs.listDir).toHaveBeenCalledWith("~/Library/Application Support/JetBrains")
+  })
 })

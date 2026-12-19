@@ -3,8 +3,9 @@ import { resolveResource } from "@tauri-apps/api/path"
 import { TrayIcon } from "@tauri-apps/api/tray"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { DisplayMode, MenubarIconStyle, MenubarMetric, PluginSettings } from "@/lib/settings"
+import { isWindows } from "@/lib/platform"
 import { getEnabledPluginIds } from "@/lib/settings"
-import { getTrayIconSizePx, renderTrayBarsIcon } from "@/lib/tray-bars-icon"
+import { getTrayIconSizePx, renderTrayBarsIcon, renderTrayTemplateIcon } from "@/lib/tray-bars-icon"
 import { getTrayPrimaryBars, type TrayPrimaryBar } from "@/lib/tray-primary-progress"
 import { formatTrayPercentText, formatTrayTooltip } from "@/lib/tray-tooltip"
 import type { PluginState } from "@/hooks/app/types"
@@ -162,24 +163,37 @@ export function useTrayIcon({
       // the per-provider in-icon metric only refreshes while the panel is open,
       // so on Windows we keep the static color QuackQuota logo (set by Rust at
       // tray creation) and only update the hover tooltip below.
-      const isWindows =
-        typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
       const restoreGaugeIcon = () => {
-        const gaugePath = trayGaugeIconPathRef.current
-        if (gaugePath) {
-          const ops: Promise<unknown>[] = [tray.setIcon(gaugePath)]
-          if (!isWindows) ops.push(tray.setIconAsTemplate(true))
-          ops.push(setTrayTitle(""), setTrayTooltip("QuackQuota"))
-          Promise.all(ops)
-            .catch((e) => {
-              console.error("Failed to restore tray gauge icon:", e)
-            })
-            .finally(() => {
-              finalizeUpdate()
-            })
-        } else {
-          finalizeUpdate()
+        const restoreWindowsLogo = () => {
+          const gaugePath = trayGaugeIconPathRef.current
+          if (gaugePath) {
+            return Promise.all([
+              tray.setIcon(gaugePath),
+              setTrayTitle(""),
+              setTrayTooltip("QuackQuota"),
+            ])
+          }
+          return Promise.resolve()
         }
+        // macOS tints a template image by alpha, so restore the monochrome
+        // QuackQuota mark rendered in-memory instead of the colour app icon.
+        const restore = isWindows
+          ? restoreWindowsLogo()
+          : renderTrayTemplateIcon(getTrayIconSizePx(window.devicePixelRatio)).then(
+              async (img) => {
+                await tray.setIcon(img)
+                await tray.setIconAsTemplate(true)
+                await setTrayTitle("")
+                await setTrayTooltip("QuackQuota")
+              }
+            )
+        restore
+          .catch((e) => {
+            console.error("Failed to restore tray gauge icon:", e)
+          })
+          .finally(() => {
+            finalizeUpdate()
+          })
       }
 
       const currentSettings = pluginSettingsRef.current

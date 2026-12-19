@@ -2,7 +2,15 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { error as logError, warn as logWarn } from "@tauri-apps/plugin-log";
 import { App } from "./App";
+import { isMac, isWindows } from "./lib/platform";
 import "./index.css";
+
+// Lets CSS pick the right font stack and scrollbar conventions per platform.
+document.documentElement.dataset.platform = isWindows
+  ? "windows"
+  : isMac
+    ? "macos"
+    : "other";
 
 // Forward console.error and console.warn to Tauri log file
 function stringify(arg: unknown): string {

@@ -36,7 +36,7 @@ describe("AboutPage", () => {
     expect(screen.getByText("QuackQuota")).toBeInTheDocument()
     expect(screen.getByText("Get your quotas in a row.")).toBeInTheDocument()
     expect(screen.getByText(/Version 0\.6\.38 · MIT license/)).toBeInTheDocument()
-    expect(screen.getByText(/AI usage monitoring for Windows\./)).toBeInTheDocument()
+    expect(screen.getByText(/AI usage monitoring for macOS\./)).toBeInTheDocument()
   })
 
   it("states it is an unofficial fork and links to upstream OpenUsage", async () => {

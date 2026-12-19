@@ -23,10 +23,10 @@ describe("Onboarding", () => {
     expect(screen.getByRole("heading", { name: "Get your quotas in a row." })).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Choose the AI tools you use. QuackQuota reads usage from supported sign-ins and shows it in the Windows tray."
+        "Choose the AI tools you use. QuackQuota reads usage from supported sign-ins and shows it in the menu bar."
       )
     ).toBeInTheDocument()
-    expect(screen.getByText("Open the panel anytime with Ctrl + Shift + U.")).toBeInTheDocument()
+    expect(screen.getByText("Open the panel anytime with Cmd + Shift + U.")).toBeInTheDocument()
     expect(screen.queryByText("Explore sample usage")).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Choose providers" }))

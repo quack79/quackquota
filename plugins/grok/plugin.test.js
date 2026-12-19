@@ -421,4 +421,15 @@ describe("grok plugin", () => {
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Grok billing response changed.")
   })
+
+  it("reads auth from the macOS login path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    writeAuth(ctx)
+    mockGrokApi(ctx)
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("SuperGrok Heavy")
+    expect(ctx.host.http.request.mock.calls.some((call) => call[0].url === BILLING_URL)).toBe(true)
+  })
 })

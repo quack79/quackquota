@@ -1105,6 +1105,40 @@ pub fn run() {
                 }
             }
 
+            // macOS/other desktops: reconcile the login item/LaunchAgent with
+            // the stored "start on login" preference at startup as well, so it
+            // matches the setting even when the panel is never opened. Unlike
+            // Windows there is no legacy Run-key handoff or cleanup here.
+            #[cfg(all(desktop, not(target_os = "windows")))]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                use tauri_plugin_store::StoreExt;
+                let want_autostart = app
+                    .handle()
+                    .store("settings.json")
+                    .ok()
+                    .and_then(|store| store.get("startOnLogin"))
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let manager = app.autolaunch();
+                match manager.is_enabled() {
+                    Ok(is_enabled) => {
+                        if want_autostart && !is_enabled {
+                            match manager.enable() {
+                                Ok(()) => log::info!("autostart registered"),
+                                Err(e) => log::warn!("autostart registration failed: {}", e),
+                            }
+                        } else if !want_autostart && is_enabled {
+                            match manager.disable() {
+                                Ok(()) => log::info!("autostart reconciled to false"),
+                                Err(e) => log::warn!("autostart reconcile failed: {}", e),
+                            }
+                        }
+                    }
+                    Err(e) => log::warn!("autostart is_enabled check failed: {}", e),
+                }
+            }
+
             // Windows: keep usage fresh in the background and the tray tooltip
             // live even while the panel is hidden (a hidden WebView2 window can't
             // run the JS refresh — see refresh_enabled_providers).

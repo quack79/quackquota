@@ -1874,4 +1874,13 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keyring_entry_validation_is_lazy_and_rejects_empty_account() {
+        // keyring validates the service/account strings when constructing an
+        // entry without touching the user's login keychain.
+        assert!(KeyringSecretStore.entry("macos-account-test").is_ok());
+        assert!(KeyringSecretStore.entry("").is_err());
+    }
 }

@@ -281,4 +281,59 @@ describe("kiro plugin", () => {
     })
     expect(result.plan).toBeUndefined()
   })
+
+  it("uses the macOS Kiro state db and profile paths when platform is macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    writeToken(ctx, makeToken({ accessToken: "", expiresAt: "2026-02-01T00:00:00.000Z" }))
+    writeProfile(ctx)
+    mockStateDb(ctx, makeStatePayload())
+    ctx.host.http.request.mockReturnValue({ status: 500, headers: {}, bodyText: "{}" })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBeUndefined()
+    expect(result.lines.find((line) => line.label === "Credits")).toBeTruthy()
+    expect(ctx.host.sqlite.query.mock.calls[0][0]).toBe(
+      "~/Library/Application Support/Kiro/User/globalStorage/state.vscdb"
+    )
+  })
+
+  it("uses the Windows Kiro state db and profile paths when platform is windows", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const WIN_STATE_DB = "~/AppData/Roaming/Kiro/User/globalStorage/state.vscdb"
+    const WIN_PROFILE = "~/AppData/Roaming/Kiro/User/globalStorage/kiro.kiroagent/profile.json"
+    writeToken(ctx, makeToken({ accessToken: "", expiresAt: "2026-02-01T00:00:00.000Z" }))
+    ctx.host.fs.writeText(WIN_PROFILE, JSON.stringify({ arn: makeToken().profileArn, name: "Google" }))
+    ctx.host.sqlite.query.mockImplementation((db) =>
+      db === WIN_STATE_DB ? JSON.stringify([{ value: JSON.stringify(makeStatePayload()) }]) : "[]"
+    )
+    ctx.host.http.request.mockReturnValue({ status: 500, headers: {}, bodyText: "{}" })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.lines.find((line) => line.label === "Credits")).toBeTruthy()
+    expect(ctx.host.sqlite.query.mock.calls[0][0]).toBe(WIN_STATE_DB)
+  })
+
+  it("probes all Kiro base paths for unknown platforms", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "unknown"
+    writeToken(ctx)
+    const macStateDb = "~/Library/Application Support/Kiro/User/globalStorage/state.vscdb"
+    ctx.host.sqlite.query.mockImplementation((db) => {
+      if (db === macStateDb) return "not-json"
+      return "[]"
+    })
+    const plugin = await loadPlugin()
+    try {
+      plugin.probe(ctx)
+    } catch {
+      // No probe data on any platform; the point is the DB probe order.
+    }
+    expect(ctx.host.sqlite.query.mock.calls.map((call) => call[0])).toEqual([
+      macStateDb,
+      "~/AppData/Roaming/Kiro/User/globalStorage/state.vscdb",
+      "~/.config/Kiro/User/globalStorage/state.vscdb",
+    ])
+  })
 })

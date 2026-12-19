@@ -4,7 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: var(--qq-font-sans);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -67,6 +67,7 @@
 
 :root {
   --radius: 0.625rem;
+  --qq-font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
 
   /* QuackQuota light theme (default) */
   color-scheme: light;
@@ -122,6 +123,13 @@
   --green-500: #126343;
   --yellow-500: #815006;
   --red-500: #a92e36;
+}
+
+/* macOS uses the system San Francisco stack instead of Segoe UI. */
+html[data-platform="macos"] {
+  --qq-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Helvetica Neue", system-ui, sans-serif;
+  text-rendering: optimizeLegibility;
 }
 
 :root.dark {
@@ -197,8 +205,7 @@
 
   body {
     @apply text-foreground;
-    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system,
-      sans-serif;
+    font-family: var(--qq-font-sans);
     font-size: 14px;
     line-height: 1.36;
     -webkit-font-smoothing: antialiased;
@@ -224,8 +231,7 @@
 
 /* QuackQuota panel primitives */
 .qq {
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system,
-    sans-serif;
+  font-family: var(--qq-font-sans);
   font-size: 14px;
   line-height: 1.36;
   font-variant-numeric: tabular-nums;
@@ -240,6 +246,10 @@
 .qq-window {
   border: 1px solid #b1d5bc55;
   box-shadow: 0 14px 35px #081c1a58;
+}
+
+html[data-platform="macos"] .qq-window {
+  box-shadow: 0 12px 30px #081c1a40, 0 1px 3px #081c1a1f;
 }
 
 .qq-numeric {
@@ -310,6 +320,12 @@
   scrollbar-width: thin;
   scrollbar-color: var(--qq-muted) transparent;
   overscroll-behavior: contain;
+}
+
+/* macOS uses native overlay scrollbars (subtle, no visible track). */
+html[data-platform="macos"] .qq-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
 /* Hide scrollbar track globally */

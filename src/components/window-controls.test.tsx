@@ -24,10 +24,10 @@ describe("WindowControls", () => {
     await waitFor(() => expect(saveKeepWindowOpen).toHaveBeenLastCalledWith(false))
   })
 
-  it("minimises to tray even when pinned", async () => {
+  it("minimises to the menu bar even when pinned", async () => {
     useAppPreferencesStore.setState({ keepWindowOpen: true })
     render(<WindowControls />)
-    fireEvent.click(screen.getByRole("button", { name: "Minimise to tray" }))
+    fireEvent.click(screen.getByRole("button", { name: "Minimise to menu bar" }))
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("hide_panel"))
     expect(useAppPreferencesStore.getState().keepWindowOpen).toBe(true)
   })

@@ -641,6 +641,7 @@ describe("antigravity plugin", () => {
 
   it("uses the agy keychain account when no local server or SQLite credentials work", async () => {
     const ctx = makeCtx()
+    ctx.app.platform = "macos"
     setupSqliteMock(ctx, null)
     ctx.host.ls.discover.mockReturnValue(null)
     ctx.host.keychain.readGenericPassword.mockImplementation((service, account) => {
@@ -1718,5 +1719,59 @@ describe("antigravity plugin", () => {
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
     expect(refreshCalls).toBe(0)
+  })
+
+  it("uses macOS Antigravity IDE state DB paths when platform is macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    const futureExpiry = Math.floor(Date.now() / 1000) + 3600
+    setupSqliteByPath(ctx, {
+      [STATE_DB_V2]: makeOAuthSentinelB64(ctx, {
+        accessToken: "ya29.mac-token",
+        refreshToken: "1//mac",
+        expirySeconds: futureExpiry,
+      }),
+    })
+    ctx.host.ls.discover.mockReturnValue(null)
+    let capturedAuth = null
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("fetchAvailableModels")) {
+        capturedAuth = opts.headers.Authorization
+        return { status: 200, bodyText: JSON.stringify(makeCloudCodeResponse()) }
+      }
+      return { status: 500, bodyText: "" }
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.sqlite.query.mock.calls.map((call) => call[0])).toEqual([STATE_DB_V2, STATE_DB_V1])
+    expect(capturedAuth).toBe("Bearer ya29.mac-token")
+  })
+
+  it("uses Windows Antigravity state DB paths when platform is windows", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const WIN_STATE_DB_V2 = "~/AppData/Roaming/Antigravity IDE/User/globalStorage/state.vscdb"
+    const WIN_STATE_DB_V1 = "~/AppData/Roaming/Antigravity/User/globalStorage/state.vscdb"
+    const futureExpiry = Math.floor(Date.now() / 1000) + 3600
+    setupSqliteByPath(ctx, {
+      [WIN_STATE_DB_V2]: makeOAuthSentinelB64(ctx, {
+        accessToken: "ya29.win-token",
+        refreshToken: "1//win",
+        expirySeconds: futureExpiry,
+      }),
+    })
+    ctx.host.ls.discover.mockReturnValue(null)
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("fetchAvailableModels")) {
+        return { status: 200, bodyText: JSON.stringify(makeCloudCodeResponse()) }
+      }
+      return { status: 500, bodyText: "" }
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.sqlite.query.mock.calls.map((call) => call[0])).toEqual([
+      WIN_STATE_DB_V2,
+      WIN_STATE_DB_V1,
+    ])
   })
 })

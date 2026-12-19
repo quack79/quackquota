@@ -786,4 +786,15 @@ describe("synthetic plugin", () => {
       expect(result.lines[3].label).toBe("Search");
     });
   });
+
+  it("reads Pi auth from the macOS login path", () => {
+    var ctx = makeCtx();
+    ctx.app.platform = "macos";
+    setPiAuth(ctx, "syn_mac");
+    mockHttp(ctx);
+    var result = plugin.probe(ctx);
+    expect(result).toBeTruthy();
+    var call = ctx.host.http.request.mock.calls[0][0];
+    expect(call.headers.Authorization).toBe("Bearer syn_mac");
+  });
 });

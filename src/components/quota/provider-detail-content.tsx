@@ -13,6 +13,7 @@ import {
   getRowAccountLabel,
 } from "@/lib/accounts"
 import { formatBalance, type GbpQuote } from "@/lib/gbp-rate"
+import { isWindows } from "@/lib/platform"
 import type { MetricLine } from "@/lib/plugin-types"
 import {
   formatAllowanceValue,
@@ -328,7 +329,9 @@ function ProviderDetailContentForProvider({
         >
           <summary className="cursor-pointer py-[9px] font-[640]">API key</summary>
           <p className="text-[12px] text-qq-muted">
-            API keys are saved in Windows Credential Manager.
+            {isWindows
+              ? "API keys are saved in Windows Credential Manager."
+              : "API keys are saved in the macOS Keychain."}
           </p>
           <ProviderApiKey
             key={plugin.meta.id}

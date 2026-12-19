@@ -1813,4 +1813,67 @@ describe("cursor plugin", () => {
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Usage request failed. Check your connection.")
   })
+
+  it("reads the macOS Cursor state db when platform is macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: makeJwt({ exp: 9999999999, sub: "mac-user" }) }]))
+    ctx.host.keychain.readGenericPassword.mockReturnValue(null)
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({
+        enabled: true,
+        planUsage: { totalSpend: 1200, limit: 2400 },
+      }),
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.sqlite.query).toHaveBeenCalledWith(
+      "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+      expect.any(String)
+    )
+  })
+
+  it("reads the Windows Cursor state db when platform is windows", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: makeJwt({ exp: 9999999999, sub: "win-user" }) }]))
+    ctx.host.keychain.readGenericPassword.mockReturnValue(null)
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({
+        enabled: true,
+        planUsage: { totalSpend: 1200, limit: 2400 },
+      }),
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.sqlite.query).toHaveBeenCalledWith(
+      "~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb",
+      expect.any(String)
+    )
+  })
+
+  it("reads macOS Cursor keychain token services when sqlite is empty", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([]))
+    const accessToken = makeJwt({ exp: 9999999999, sub: "mac-keychain-user" })
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "cursor-access-token") return accessToken
+      if (service === "cursor-refresh-token") return "cursor-refresh"
+      return null
+    })
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({
+        enabled: true,
+        planUsage: { totalSpend: 1200, limit: 2400 },
+      }),
+    })
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-access-token")
+    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-refresh-token")
+  })
 })

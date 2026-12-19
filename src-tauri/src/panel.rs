@@ -38,6 +38,76 @@ mod mac {
         CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt, tauri_panel,
     };
 
+    /// Gap in logical points between the bottom of the menu-bar icon (and menu
+    /// bar) and the panel's top edge.
+    const PANEL_TOP_GAP: f64 = 4.0;
+    /// Keep a horizontally clamped panel clear of the screen edges.
+    const PANEL_SIDE_MARGIN: f64 = 8.0;
+
+    /// A rectangle in logical desktop points, top-left origin with y increasing
+    /// downward (the same space Tauri's monitor geometry maps to after scaling,
+    /// matching Cocoa's screen coordinates after flipping y).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct LogicalRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+
+    impl LogicalRect {
+        fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+            Self { x, y, w, h }
+        }
+
+        fn right(&self) -> f64 {
+            self.x + self.w
+        }
+    }
+
+    /// Convert a physical-pixel rectangle from the containing monitor's
+    /// coordinate space into global logical points. Tauri reports monitor
+    /// geometry and the tray-icon rect scaled by the monitor's backing scale
+    /// factor, so dividing by the scale recovers the Cocoa point space.
+    fn logical_rect_from_physical(x: f64, y: f64, w: f64, h: f64, scale: f64) -> LogicalRect {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        LogicalRect::new(x / scale, y / scale, w / scale, h / scale)
+    }
+
+    /// Top-left of the panel in global logical points: centered under the
+    /// clicked menu-bar icon, clamped horizontally inside the monitor's work
+    /// area, with its top edge just below the menu bar.
+    fn panel_top_left(icon: LogicalRect, work_area: LogicalRect, panel_width: f64) -> (f64, f64) {
+        let icon_center_x = icon.x + icon.w / 2.0;
+        let centered_x = icon_center_x - panel_width / 2.0;
+        let min_x = work_area.x + PANEL_SIDE_MARGIN;
+        let max_x = work_area.right() - panel_width - PANEL_SIDE_MARGIN;
+        // If the panel is wider than the usable screen width, pin its left
+        // edge to the screen instead of letting the margins invert.
+        let panel_x = if max_x < min_x {
+            work_area.x
+        } else {
+            centered_x.clamp(min_x, max_x)
+        };
+
+        // Drop the panel just below the icon/menu bar. With an auto-hidden menu
+        // bar the tray rect can sit above the visible screen, so never let the
+        // top edge rise above the work area.
+        let panel_y = (icon.y + icon.h + PANEL_TOP_GAP).max(work_area.y);
+        (panel_x, panel_y)
+    }
+
+    /// Convert a top-left point in logical desktop coordinates (origin at the
+    /// primary display's top-left, y increasing downward) into Cocoa's
+    /// bottom-left-origin screen coordinates used by `setFrameTopLeftPoint:`.
+    fn cocoa_top_left(panel_x: f64, panel_y: f64, primary_logical_h: f64) -> (f64, f64) {
+        (panel_x, primary_logical_h - panel_y)
+    }
+
     fn monitor_contains_physical_point(
         origin_x: f64,
         origin_y: f64,
@@ -68,8 +138,7 @@ mod mac {
             return;
         };
 
-        let target_x = panel_x;
-        let target_y = primary_logical_h - panel_y;
+        let (target_x, target_y) = cocoa_top_left(panel_x, panel_y, primary_logical_h);
 
         if objc2_foundation::MainThreadMarker::new().is_some() {
             unsafe {
@@ -138,54 +207,80 @@ mod mac {
         }
     }
 
+    /// Run an AppKit/NSPanel action on the main thread. Tray clicks and menu
+    /// events arrive on the main thread already; the single-instance callback
+    /// and some Tauri commands run on a worker thread, and AppKit traps when
+    /// touched off the main thread.
+    fn run_on_main_thread<F>(app_handle: &AppHandle, action: F)
+    where
+        F: FnOnce(&AppHandle) + Send + 'static,
+    {
+        if objc2_foundation::MainThreadMarker::new().is_some() {
+            action(app_handle);
+            return;
+        }
+        let handle = app_handle.clone();
+        if let Err(error) = app_handle.run_on_main_thread(move || action(&handle)) {
+            log::warn!("Failed to dispatch panel action to the main thread: {}", error);
+        }
+    }
+
     /// Show the panel (initializing if needed), positioned under the tray icon.
     pub fn show_panel(app_handle: &AppHandle) {
-        if let Some(panel) = get_or_init_panel!(app_handle) {
-            panel.show_and_make_key();
-            position_panel_from_tray(app_handle);
-        }
+        run_on_main_thread(app_handle, |app_handle| {
+            if let Some(panel) = get_or_init_panel!(app_handle) {
+                panel.show_and_make_key();
+                position_panel_from_tray(app_handle);
+            }
+        });
     }
 
     /// Hide the panel if it exists.
     pub fn hide_panel(app_handle: &AppHandle) {
-        if let Ok(panel) = app_handle.get_webview_panel("main") {
-            panel.hide();
-        }
+        run_on_main_thread(app_handle, |app_handle| {
+            if let Ok(panel) = app_handle.get_webview_panel("main") {
+                panel.hide();
+            }
+        });
     }
 
     /// Toggle panel visibility. Used by the global shortcut handler.
     pub fn toggle_panel(app_handle: &AppHandle) {
-        let Some(panel) = get_or_init_panel!(app_handle) else {
-            return;
-        };
+        run_on_main_thread(app_handle, |app_handle| {
+            let Some(panel) = get_or_init_panel!(app_handle) else {
+                return;
+            };
 
-        if panel.is_visible() {
-            log::debug!("toggle_panel: hiding panel");
-            panel.hide();
-        } else {
-            log::debug!("toggle_panel: showing panel");
-            panel.show_and_make_key();
-            position_panel_from_tray(app_handle);
-        }
+            if panel.is_visible() {
+                log::debug!("toggle_panel: hiding panel");
+                panel.hide();
+            } else {
+                log::debug!("toggle_panel: showing panel");
+                panel.show_and_make_key();
+                position_panel_from_tray(app_handle);
+            }
+        });
     }
 
     /// Handle a left-click on the tray icon: toggle the panel, positioning it at
     /// the clicked icon rect when showing.
     pub fn handle_tray_click(app_handle: &AppHandle, position: Position, size: Size) {
-        let Some(panel) = get_or_init_panel!(app_handle) else {
-            return;
-        };
+        run_on_main_thread(app_handle, move |app_handle| {
+            let Some(panel) = get_or_init_panel!(app_handle) else {
+                return;
+            };
 
-        if panel.is_visible() {
-            log::debug!("tray click: hiding panel");
-            panel.hide();
-            return;
-        }
-        log::debug!("tray click: showing panel");
+            if panel.is_visible() {
+                log::debug!("tray click: hiding panel");
+                panel.hide();
+                return;
+            }
+            log::debug!("tray click: showing panel");
 
-        // macOS quirk: must show window before positioning to another monitor
-        panel.show_and_make_key();
-        position_panel_at_tray_icon(app_handle, position, size);
+            // macOS quirk: must show window before positioning to another monitor
+            panel.show_and_make_key();
+            position_panel_at_tray_icon(app_handle, position, size);
+        });
     }
 
     // Define our panel class and event handler together
@@ -203,6 +298,19 @@ mod mac {
     }
 
     pub fn init(app_handle: &tauri::AppHandle) -> tauri::Result<()> {
+        if objc2_foundation::MainThreadMarker::new().is_none() {
+            let handle = app_handle.clone();
+            app_handle.run_on_main_thread(move || {
+                if let Err(error) = init_on_main_thread(&handle) {
+                    log::error!("Failed to init panel on main thread: {}", error);
+                }
+            })?;
+            return Ok(());
+        }
+        init_on_main_thread(app_handle)
+    }
+
+    fn init_on_main_thread(app_handle: &tauri::AppHandle) -> tauri::Result<()> {
         if app_handle.get_webview_panel("main").is_ok() {
             return Ok(());
         }
@@ -253,6 +361,10 @@ mod mac {
     ) {
         let window = app_handle.get_webview_window("main").unwrap();
 
+        // macOS reports the tray rect as physical pixels scaled by the
+        // containing monitor's backing scale factor. A `Logical` variant is not
+        // produced by tray-icon on macOS; treat its numbers as physical pixels
+        // like the Windows/Linux `icon_rect` helper does.
         let (icon_phys_x, icon_phys_y) = match &icon_position {
             Position::Physical(pos) => (pos.x as f64, pos.y as f64),
             Position::Logical(pos) => (pos.x, pos.y),
@@ -262,13 +374,16 @@ mod mac {
             Size::Logical(s) => (s.width, s.height),
         };
 
-        let monitors = window.available_monitors().expect("failed to get monitors");
-        let primary_logical_h = window
-            .primary_monitor()
-            .ok()
-            .flatten()
-            .map(|m| m.size().height as f64 / m.scale_factor())
-            .unwrap_or(0.0);
+        let monitors = match window.available_monitors() {
+            Ok(monitors) => monitors,
+            Err(error) => {
+                log::warn!(
+                    "position_panel_at_tray_icon: failed to get monitors: {}",
+                    error
+                );
+                return;
+            }
+        };
 
         let icon_center_x = icon_phys_x + (icon_phys_w / 2.0);
         let icon_center_y = icon_phys_y + (icon_phys_h / 2.0);
@@ -302,15 +417,12 @@ mod mac {
         };
 
         let target_scale = monitor.scale_factor();
-        let mon_phys_x = monitor.position().x as f64;
-        let mon_phys_y = monitor.position().y as f64;
-        let mon_logical_x = mon_phys_x / target_scale;
-        let mon_logical_y = mon_phys_y / target_scale;
-
-        let icon_logical_x = mon_logical_x + (icon_phys_x - mon_phys_x) / target_scale;
-        let icon_logical_y = mon_logical_y + (icon_phys_y - mon_phys_y) / target_scale;
-        let icon_logical_w = icon_phys_w / target_scale;
-        let icon_logical_h = icon_phys_h / target_scale;
+        let primary_logical_h = window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.size().height as f64 / m.scale_factor())
+            .unwrap_or_else(|| monitor.size().height as f64 / target_scale);
 
         // Read panel width from the window, converted to logical points.
         let panel_width = match (window.outer_size(), window.scale_factor()) {
@@ -325,13 +437,22 @@ mod mac {
             }
         };
 
-        let icon_center_x = icon_logical_x + (icon_logical_w / 2.0);
-        let panel_x = icon_center_x - (panel_width / 2.0);
-        let nudge_up: f64 = 6.0;
-        // Clamp to the monitor's top edge: when the menu bar is set to auto-hide,
-        // the tray rect sits above the visible screen, which would otherwise push
-        // the panel's top edge off-screen and clip it.
-        let panel_y = (icon_logical_y + icon_logical_h - nudge_up).max(mon_logical_y);
+        let icon_logical = logical_rect_from_physical(
+            icon_phys_x,
+            icon_phys_y,
+            icon_phys_w,
+            icon_phys_h,
+            target_scale,
+        );
+        let work_area = monitor.work_area();
+        let work_logical = logical_rect_from_physical(
+            work_area.position.x as f64,
+            work_area.position.y as f64,
+            work_area.size.width as f64,
+            work_area.size.height as f64,
+            target_scale,
+        );
+        let (panel_x, panel_y) = panel_top_left(icon_logical, work_logical, panel_width);
 
         set_panel_top_left_immediately(&window, app_handle, panel_x, panel_y, primary_logical_h);
     }
@@ -341,6 +462,93 @@ mod mac {
 
     /// No saved position on macOS; nothing to reset.
     pub fn reset_position(_app_handle: &AppHandle) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn assert_close(actual: f64, expected: f64) {
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "expected {expected}, got {actual}"
+            );
+        }
+
+        const WORK: LogicalRect =
+            LogicalRect { x: 0.0, y: 24.0, w: 1920.0, h: 1056.0 };
+
+        #[test]
+        fn centers_panel_under_menu_bar_icon() {
+            let icon = LogicalRect::new(1700.0, 0.0, 22.0, 24.0);
+            let (x, y) = panel_top_left(icon, WORK, 400.0);
+            assert_close(x, 1700.0 + 11.0 - 200.0);
+            assert_close(y, 24.0 + PANEL_TOP_GAP);
+        }
+
+        #[test]
+        fn clamps_panel_horizontally_inside_screen() {
+            let right_icon = LogicalRect::new(1890.0, 0.0, 22.0, 24.0);
+            let (right_x, _) = panel_top_left(right_icon, WORK, 400.0);
+            assert_close(right_x, 1920.0 - 400.0 - PANEL_SIDE_MARGIN);
+
+            let left_icon = LogicalRect::new(0.0, 0.0, 22.0, 24.0);
+            let (left_x, _) = panel_top_left(left_icon, WORK, 400.0);
+            assert_close(left_x, PANEL_SIDE_MARGIN);
+        }
+
+        #[test]
+        fn high_dpi_physical_rects_convert_to_points() {
+            // 4K monitor at 200%: 3840x2160 physical, 24pt menu bar.
+            let work = logical_rect_from_physical(0.0, 48.0, 3840.0, 2112.0, 2.0);
+            assert_eq!(work, LogicalRect::new(0.0, 24.0, 1920.0, 1056.0));
+            let icon = logical_rect_from_physical(3400.0, 0.0, 44.0, 48.0, 2.0);
+            assert_eq!(icon, LogicalRect::new(1700.0, 0.0, 22.0, 24.0));
+
+            let (x, y) = panel_top_left(icon, work, 400.0);
+            assert_close(x, 1700.0 + 11.0 - 200.0);
+            assert_close(y, 24.0 + PANEL_TOP_GAP);
+        }
+
+        #[test]
+        fn secondary_monitor_left_of_primary_uses_negative_origin() {
+            let work = LogicalRect::new(-1920.0, 24.0, 1920.0, 1056.0);
+            let mid_icon = LogicalRect::new(-1200.0, 0.0, 22.0, 24.0);
+            let (mid_x, _) = panel_top_left(mid_icon, work, 400.0);
+            assert_close(mid_x, -1200.0 + 11.0 - 200.0);
+
+            // Icon at the secondary's right edge clamps to that monitor's edge.
+            let edge_icon = LogicalRect::new(-22.0, 0.0, 22.0, 24.0);
+            let (edge_x, _) = panel_top_left(edge_icon, work, 400.0);
+            assert_close(edge_x, 0.0 - 400.0 - PANEL_SIDE_MARGIN);
+        }
+
+        #[test]
+        fn auto_hidden_menu_bar_icon_above_screen_stays_on_screen() {
+            let work = LogicalRect::new(0.0, 0.0, 1920.0, 1080.0);
+            let icon = LogicalRect::new(1700.0, -24.0, 22.0, 24.0);
+            let (_, y) = panel_top_left(icon, work, 400.0);
+            assert_close(y, PANEL_TOP_GAP);
+
+            let above = LogicalRect::new(1700.0, -48.0, 22.0, 24.0);
+            let (_, y) = panel_top_left(above, work, 400.0);
+            assert_close(y, 0.0);
+        }
+
+        #[test]
+        fn oversized_panel_pins_left_edge_to_screen() {
+            let work = LogicalRect::new(0.0, 0.0, 320.0, 600.0);
+            let icon = LogicalRect::new(140.0, 0.0, 22.0, 24.0);
+            let (x, _) = panel_top_left(icon, work, 400.0);
+            assert_close(x, 0.0);
+        }
+
+        #[test]
+        fn converts_top_left_to_cocoa_coordinates() {
+            let (x, y) = cocoa_top_left(1511.0, 28.0, 1080.0);
+            assert_close(x, 1511.0);
+            assert_close(y, 1052.0);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

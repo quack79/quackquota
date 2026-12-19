@@ -352,7 +352,7 @@ describe("ProviderDetailPage", () => {
     const plugin = createPlugin({ id, name: id })
     render(<ProviderDetailPage {...createProps({ plugin })} />)
 
-    expect(screen.getByText("API keys are saved in Windows Credential Manager.")).toBeInTheDocument()
+    expect(screen.getByText("API keys are saved in the macOS Keychain.")).toBeInTheDocument()
     expect(screen.getByLabelText("API key")).toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "Save key" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "All providers" })).toBeInTheDocument()

@@ -1,12 +1,15 @@
 import { useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { Minus, Pin } from "lucide-react"
+import { isWindows } from "@/lib/platform"
 import { saveKeepWindowOpen } from "@/lib/settings"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { cn } from "@/lib/utils"
 
 const headerIconClass =
   "inline-grid h-8 w-8 place-items-center rounded-[7px] p-0 text-qq-header-ink transition-colors hover:bg-[#e5ffed24] disabled:cursor-default disabled:opacity-55 aria-pressed:bg-[#e5ffed24]"
+
+const MINIMISE_TARGET = isWindows ? "tray" : "menu bar"
 
 export function WindowControls() {
   const keepOpen = useAppPreferencesStore((state) => state.keepWindowOpen)
@@ -29,7 +32,7 @@ export function WindowControls() {
     try {
       await invoke("hide_panel")
     } catch {
-      setError("Could not minimise to tray. Try again.")
+      setError(`Could not minimise to ${MINIMISE_TARGET}. Try again.`)
     }
   }
   return (
@@ -60,8 +63,8 @@ export function WindowControls() {
       <button
         type="button"
         className={cn(headerIconClass)}
-        aria-label="Minimise to tray"
-        title="Minimise to tray"
+        aria-label={`Minimise to ${MINIMISE_TARGET}`}
+        title={`Minimise to ${MINIMISE_TARGET}`}
         onClick={() => void minimise()}
       >
         <Minus className="h-4 w-4" aria-hidden="true" />

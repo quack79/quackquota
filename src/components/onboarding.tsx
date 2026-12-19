@@ -4,6 +4,7 @@ import { BrandMark } from "@/components/qq/brand-mark"
 import { ProviderBrand } from "@/components/qq/provider-brand"
 import { QqButton } from "@/components/qq/qq-button"
 import { QqCheckbox } from "@/components/qq/qq-controls"
+import { isWindows } from "@/lib/platform"
 
 export interface OnboardingProps {
   plugins: SettingsPluginState[]
@@ -40,14 +41,14 @@ export function Onboarding({ plugins, onSetEnabled }: OnboardingProps) {
           Get your quotas in a row.
         </h3>
         <p className="max-w-[38ch] text-[13px] text-qq-muted">
-          Choose the AI tools you use. QuackQuota reads usage from supported sign-ins and shows it in
-          the Windows tray.
+          Choose the AI tools you use. QuackQuota reads usage from supported sign-ins and shows it in{" "}
+          {isWindows ? "the Windows tray" : "the menu bar"}.
         </p>
         <QqButton variant="primary" onClick={() => setStep("choose")}>
           Choose providers
         </QqButton>
         <p className="max-w-[38ch] text-[13px] text-qq-muted">
-          Open the panel anytime with Ctrl + Shift + U.
+          Open the panel anytime with {isWindows ? "Ctrl" : "Cmd"} + Shift + U.
         </p>
       </div>
     )

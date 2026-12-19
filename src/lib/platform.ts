@@ -5,3 +5,11 @@
  */
 export const isWindows =
   typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
+
+/**
+ * True when the app is running on macOS. Matches desktop Safari/WebKit user
+ * agents only (not iPhone/iPad, which use "iPhone"/"iPad" without "Mac OS X").
+ */
+export const isMac =
+  typeof navigator !== "undefined" &&
+  /Macintosh|Mac OS X/i.test(navigator.userAgent)

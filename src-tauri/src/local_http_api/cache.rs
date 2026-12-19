@@ -384,6 +384,7 @@ pub(super) fn enabled_snapshots_ordered(
 /// The enabled provider ids, ordered (settings order first, then remaining known
 /// ids), using the same enable rules as `enabled_snapshots_ordered`. Used by the
 /// Windows background-refresh loop to decide what to probe.
+#[cfg(target_os = "windows")]
 pub fn enabled_plugin_ids(app_data_dir: &Path, known_ids: &[String]) -> Vec<String> {
     let (settings_order, disabled, has_settings) = read_plugin_settings(app_data_dir);
     let default_enabled: HashSet<&str> = DEFAULT_ENABLED_PLUGINS.iter().copied().collect();

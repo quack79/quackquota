@@ -125,6 +125,6 @@ describe("QuackQuota shared components", () => {
   it("renders window controls inside the header when requested", () => {
     render(<PanelHeader title="Usage" showWindowControls />)
     expect(screen.getByRole("button", { name: "Keep window open" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Minimise to tray" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Minimise to menu bar" })).toBeInTheDocument()
   })
 })

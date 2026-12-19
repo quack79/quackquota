@@ -61,7 +61,8 @@
     ],
     "resources": [
       "resources/bundled_plugins/**/*",
-      "icons/tray-icon.png"
+      "icons/tray-icon.png",
+      "icons/tray-icon-template.png"
     ],
     "createUpdaterArtifacts": true
   },

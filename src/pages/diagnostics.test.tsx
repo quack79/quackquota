@@ -34,7 +34,7 @@ describe("DiagnosticsPage", () => {
     expect(screen.getByText("Error")).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Errors only by default. Change it from the tray icon's right-click menu under Debug Level."
+        "Errors only by default. Change it from the menu bar icon's right-click menu under Debug Level."
       )
     ).toBeInTheDocument()
 

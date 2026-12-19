@@ -612,6 +612,80 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_application_support_migrates_sibling_legacy_dirs_once() {
+        // On macOS all identifiers live under ~/Library/Application Support.
+        let root = temp_root("macos-app-support");
+        let support = root.join("Library").join("Application Support");
+        let legacy = support.join(LEGACY_QUOTAQUACK_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"startOnLogin":true}"#);
+        write(
+            &legacy.join("plugins_data").join("codex").join("state.json"),
+            "{}",
+        );
+        let new_dir = support.join(CURRENT_IDENTIFIER);
+
+        let outcome = migrate_app_data(&new_dir).unwrap();
+        assert_eq!(
+            outcome,
+            MigrationOutcome::Migrated {
+                from: legacy.clone(),
+                files: 2
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"startOnLogin":true}"#
+        );
+        assert!(new_dir.join("plugins_data/codex/state.json").exists());
+        assert!(new_dir.join(MARKER_FILE_NAME).exists());
+
+        // A later launch is a no-op and never overwrites the new settings.
+        fs::write(new_dir.join("settings.json"), r#"{"changed":true}"#).unwrap();
+        assert_eq!(
+            migrate_app_data(&new_dir).unwrap(),
+            MigrationOutcome::AlreadyDone
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"changed":true}"#
+        );
+
+        // With no legacy sibling carrying data, migration is a clean no-op.
+        let no_legacy_new = support.join("NoLegacy").join(CURRENT_IDENTIFIER);
+        assert_eq!(
+            migrate_app_data(&no_legacy_new).unwrap(),
+            MigrationOutcome::NothingToMigrate
+        );
+        assert!(!no_legacy_new.join(MARKER_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_application_support_falls_back_to_openusage_sibling() {
+        let root = temp_root("macos-app-support-openusage");
+        let support = root.join("Library").join("Application Support");
+        let legacy = support.join(LEGACY_OPENUSAGE_IDENTIFIER);
+        write(&legacy.join("settings.json"), r#"{"source":"openusage"}"#);
+        let new_dir = support.join(CURRENT_IDENTIFIER);
+
+        assert_eq!(legacy_dir_for(&new_dir), Some(legacy.clone()));
+        assert_eq!(
+            migrate_app_data(&new_dir).unwrap(),
+            MigrationOutcome::Migrated {
+                from: legacy,
+                files: 1
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("settings.json")).unwrap(),
+            r#"{"source":"openusage"}"#
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn copy_skips_files_already_present() {
         let root = temp_root("partial");

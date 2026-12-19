@@ -59,7 +59,7 @@ function createProps(
   }
 }
 
-async function openTab(name: "Display" | "Providers" | "Tray" | "System") {
+async function openTab(name: "Display" | "Providers" | "Menu bar" | "System") {
   await userEvent.click(screen.getByRole("button", { name }))
 }
 
@@ -80,7 +80,7 @@ describe("SettingsPage tabs", () => {
 
     const displayTab = screen.getByRole("button", { name: "Display" })
     const providersTab = screen.getByRole("button", { name: "Providers" })
-    const trayTab = screen.getByRole("button", { name: "Tray" })
+    const menuBarTab = screen.getByRole("button", { name: "Menu bar" })
     const systemTab = screen.getByRole("button", { name: "System" })
     expect(displayTab).toHaveAttribute("aria-pressed", "true")
     expect(providersTab).toHaveAttribute("aria-pressed", "false")
@@ -92,9 +92,9 @@ describe("SettingsPage tabs", () => {
     expect(screen.getByRole("searchbox", { name: "Find a provider" })).toBeInTheDocument()
     expect(screen.queryByLabelText("Theme")).toBeNull()
 
-    await openTab("Tray")
-    expect(trayTab).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByLabelText("Tray metric")).toBeInTheDocument()
+    await openTab("Menu bar")
+    expect(menuBarTab).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByLabelText("Menu bar metric")).toBeInTheDocument()
 
     await openTab("System")
     expect(systemTab).toHaveAttribute("aria-pressed", "true")
@@ -111,7 +111,7 @@ describe("SettingsPage Display tab", () => {
     const onThemeModeChange = vi.fn()
     render(<SettingsPage {...createProps({ onThemeModeChange })} />)
 
-    expect(screen.getByText("Follow Windows or choose a theme.")).toBeInTheDocument()
+    expect(screen.getByText("Follow macOS or choose a theme.")).toBeInTheDocument()
     await userEvent.selectOptions(screen.getByLabelText("Theme"), "dark")
     expect(onThemeModeChange).toHaveBeenCalledWith("dark")
   })
@@ -239,13 +239,13 @@ describe("SettingsPage Providers tab", () => {
   })
 })
 
-describe("SettingsPage Tray tab", () => {
-  it("renders menubar icon style picker and updates the style", async () => {
+describe("SettingsPage menu bar tab", () => {
+  it("renders menu bar icon style picker and updates the style", async () => {
     const onMenubarIconStyleChange = vi.fn()
     render(<SettingsPage {...createProps({ onMenubarIconStyleChange })} />)
-    await openTab("Tray")
+    await openTab("Menu bar")
 
-    expect(screen.getByText("Menubar icon")).toBeInTheDocument()
+    expect(screen.getByText("Menu bar icon")).toBeInTheDocument()
     expect(screen.getByText("What shows in the menu bar")).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: "Plugin" })).toHaveAttribute("aria-checked", "true")
     await userEvent.click(screen.getByRole("radio", { name: "Donut" }))
@@ -254,12 +254,12 @@ describe("SettingsPage Tray tab", () => {
     expect(onMenubarIconStyleChange).toHaveBeenCalledWith("bars")
   })
 
-  it("updates the tray metric", async () => {
+  it("updates the menu bar metric", async () => {
     const onMenubarMetricChange = vi.fn()
     render(<SettingsPage {...createProps({ onMenubarMetricChange })} />)
-    await openTab("Tray")
+    await openTab("Menu bar")
 
-    const select = screen.getByLabelText("Tray metric")
+    const select = screen.getByLabelText("Menu bar metric")
     expect(select).toHaveValue("default")
     expect(screen.getByRole("option", { name: "Primary" })).toBeInTheDocument()
     expect(screen.getByRole("option", { name: "Weekly" })).toBeInTheDocument()
@@ -268,16 +268,14 @@ describe("SettingsPage Tray tab", () => {
     expect(onMenubarMetricChange).toHaveBeenCalledWith("weekly")
   })
 
-  it("shows the current tray reading and Windows tray hint", async () => {
+  it("shows the current menu bar reading and tooltip hint", async () => {
     render(<SettingsPage {...createProps()} />)
-    await openTab("Tray")
+    await openTab("Menu bar")
 
-    expect(screen.getByLabelText("Current tray reading: 70%")).toBeInTheDocument()
-    expect(screen.getByText("Tray tooltip")).toBeInTheDocument()
+    expect(screen.getByLabelText("Current menu bar reading: 70%")).toBeInTheDocument()
+    expect(screen.getByText("Menu bar tooltip")).toBeInTheDocument()
     expect(
-      screen.getByText(
-        "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
-      )
+      screen.getByText("Hover the menu bar icon to see enabled provider readings.")
     ).toBeInTheDocument()
   })
 })
@@ -307,13 +305,13 @@ describe("SettingsPage System tab", () => {
     expect(screen.getByRole("button", { name: /Click to set/i })).toBeInTheDocument()
   })
 
-  it("toggles start with Windows", async () => {
+  it("toggles start at login", async () => {
     const onStartOnLoginChange = vi.fn()
     render(<SettingsPage {...createProps({ onStartOnLoginChange })} />)
     await openTab("System")
 
-    expect(screen.getByText("Open QuackQuota in the notification area.")).toBeInTheDocument()
-    const checkbox = screen.getByRole("checkbox", { name: "Start with Windows" })
+    expect(screen.getByText("Open QuackQuota in the menu bar at login.")).toBeInTheDocument()
+    const checkbox = screen.getByRole("checkbox", { name: "Start at login" })
     expect(checkbox).not.toBeChecked()
     await userEvent.click(checkbox)
     expect(onStartOnLoginChange).toHaveBeenCalledWith(true)

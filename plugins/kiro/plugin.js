@@ -1,15 +1,21 @@
 (function () {
   // Kiro is a VS Code-derived app; its user-data dir is per-OS. The host expands "~".
   // (TOKEN_PATH below is AWS SSO and already correct on every platform.)
-  function kiroBaseDir(ctx) {
+  function kiroBaseDirs(ctx) {
     var platform = ctx.app && ctx.app.platform
-    if (platform === "windows") return "~/AppData/Roaming/Kiro"
-    if (platform === "linux") return "~/.config/Kiro"
-    return "~/Library/Application Support/Kiro"
+    if (platform === "windows") return ["~/AppData/Roaming/Kiro"]
+    if (platform === "linux") return ["~/.config/Kiro"]
+    if (platform === "macos") return ["~/Library/Application Support/Kiro"]
+    // unknown: probe all known platforms
+    return [
+      "~/Library/Application Support/Kiro",
+      "~/AppData/Roaming/Kiro",
+      "~/.config/Kiro",
+    ]
   }
-  function kiroStateDb(ctx) { return kiroBaseDir(ctx) + "/User/globalStorage/state.vscdb" }
-  function kiroLogsRoot(ctx) { return kiroBaseDir(ctx) + "/logs" }
-  function kiroProfilePath(ctx) { return kiroBaseDir(ctx) + "/User/globalStorage/kiro.kiroagent/profile.json" }
+  function kiroStateDbs(ctx) { return kiroBaseDirs(ctx).map(function (base) { return base + "/User/globalStorage/state.vscdb" }) }
+  function kiroLogsRoots(ctx) { return kiroBaseDirs(ctx).map(function (base) { return base + "/logs" }) }
+  function kiroProfilePaths(ctx) { return kiroBaseDirs(ctx).map(function (base) { return base + "/User/globalStorage/kiro.kiroagent/profile.json" }) }
   const STATE_KEY = "kiro.kiroAgent"
   const LOG_FILE_NAME = "q-client.log"
   const TOKEN_PATH = "~/.aws/sso/cache/kiro-auth-token.json"
@@ -85,22 +91,29 @@
   function loadProfileArn(ctx, authState) {
     const fromToken = authState && authState.token && authState.token.profileArn
     if (typeof fromToken === "string" && fromToken) return fromToken
-    const parsed = readJsonFile(ctx, kiroProfilePath(ctx), "profile")
-    return parsed && typeof parsed.arn === "string" && parsed.arn.trim() ? parsed.arn.trim() : null
+    const paths = kiroProfilePaths(ctx)
+    for (let i = 0; i < paths.length; i++) {
+      const parsed = readJsonFile(ctx, paths[i], "profile")
+      if (parsed && typeof parsed.arn === "string" && parsed.arn.trim()) return parsed.arn.trim()
+    }
+    return null
   }
   function regionFromArn(profileArn) {
     const parts = String(profileArn || "").split(":")
     return parts.length > 3 && parts[3] ? parts[3] : DEFAULT_REGION
   }
   function readStateValue(ctx, key) {
-    try {
-      const sql = "SELECT value FROM ItemTable WHERE key = '" + String(key).replace(/'/g, "''") + "' LIMIT 1;"
-      const rows = ctx.util.tryParseJson(ctx.host.sqlite.query(kiroStateDb(ctx), sql))
-      return Array.isArray(rows) && rows.length && typeof rows[0].value === "string" ? rows[0].value : null
-    } catch (e) {
-      ctx.host.log.warn("Kiro sqlite read failed: " + String(e))
-      return null
+    const sql = "SELECT value FROM ItemTable WHERE key = '" + String(key).replace(/'/g, "''") + "' LIMIT 1;"
+    const dbs = kiroStateDbs(ctx)
+    for (let i = 0; i < dbs.length; i++) {
+      try {
+        const rows = ctx.util.tryParseJson(ctx.host.sqlite.query(dbs[i], sql))
+        if (Array.isArray(rows) && rows.length && typeof rows[0].value === "string") return rows[0].value
+      } catch (e) {
+        ctx.host.log.warn("Kiro sqlite read failed: " + String(e))
+      }
     }
+    return null
   }
   function normalizePool(ctx, raw, config) {
     if (!raw || typeof raw !== "object") return null
@@ -193,28 +206,31 @@
     return null
   }
   function loadLoggedState(ctx) {
-    let sessions = []
-    try {
-      sessions = ctx.host.fs.listDir(kiroLogsRoot(ctx)).slice().sort().reverse()
-    } catch {
-      return null
-    }
-    for (let i = 0; i < sessions.length && i < 12; i += 1) {
-      const sessionRoot = kiroLogsRoot(ctx) + "/" + sessions[i]
-      let windows = []
+    const roots = kiroLogsRoots(ctx)
+    for (let r = 0; r < roots.length; r += 1) {
+      let sessions = []
       try {
-        windows = ctx.host.fs.listDir(sessionRoot).slice().sort().reverse()
+        sessions = ctx.host.fs.listDir(roots[r]).slice().sort().reverse()
       } catch {
         continue
       }
-      for (let j = 0; j < windows.length; j += 1) {
-        const logPath = sessionRoot + "/" + windows[j] + "/exthost/kiro.kiroAgent/" + LOG_FILE_NAME
-        if (!ctx.host.fs.exists(logPath)) continue
+      for (let i = 0; i < sessions.length && i < 12; i += 1) {
+        const sessionRoot = roots[r] + "/" + sessions[i]
+        let windows = []
         try {
-          const snapshot = parseUsageLogText(ctx, ctx.host.fs.readText(logPath))
-          if (snapshot) return snapshot
-        } catch (e) {
-          ctx.host.log.warn("failed to parse Kiro usage log: " + String(e))
+          windows = ctx.host.fs.listDir(sessionRoot).slice().sort().reverse()
+        } catch {
+          continue
+        }
+        for (let j = 0; j < windows.length; j += 1) {
+          const logPath = sessionRoot + "/" + windows[j] + "/exthost/kiro.kiroAgent/" + LOG_FILE_NAME
+          if (!ctx.host.fs.exists(logPath)) continue
+          try {
+            const snapshot = parseUsageLogText(ctx, ctx.host.fs.readText(logPath))
+            if (snapshot) return snapshot
+          } catch (e) {
+            ctx.host.log.warn("failed to parse Kiro usage log: " + String(e))
+          }
         }
       }
     }

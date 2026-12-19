@@ -526,4 +526,26 @@ describe("copilot plugin", () => {
     expect(result.lines).toHaveLength(1);
     expect(result.lines[0].text).toBe("No usage data");
   });
+
+  it("reads the gh CLI keychain service on macOS", async () => {
+    const ctx = makePluginTestContext();
+    ctx.app.platform = "macos";
+    setGhCliKeychain(ctx, "gho_mac");
+    mockUsageOk(ctx);
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Premium")).toBeTruthy();
+    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("gh:github.com");
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("token gho_mac");
+  });
+
+  it("uses GH_TOKEN on Windows without a readable gh keychain", async () => {
+    const ctx = makePluginTestContext();
+    ctx.app.platform = "windows";
+    ctx.host.env.get.mockImplementation((name) => (name === "GH_TOKEN" ? "gho_windows" : null));
+    mockUsageOk(ctx);
+    const plugin = await loadPlugin();
+    plugin.probe(ctx);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("token gho_windows");
+  });
 });

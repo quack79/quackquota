@@ -330,7 +330,7 @@ export function SettingsPage({
             className={cn("text-[12px]", tab === item && "bg-qq-lift text-qq-ink")}
             onClick={() => setTab(item)}
           >
-            {item}
+            {item === "Tray" && !isWindows ? "Menu bar" : item}
           </QqButton>
         ))}
       </nav>
@@ -340,7 +340,7 @@ export function SettingsPage({
           <>
             <SettingRow
               label="Theme"
-              hint="Follow Windows or choose a theme."
+              hint={isWindows ? "Follow Windows or choose a theme." : "Follow macOS or choose a theme."}
               htmlFor="setting-theme"
             >
               <QqSelect
@@ -499,10 +499,10 @@ export function SettingsPage({
         {tab === "Tray" && (
           <>
             {!isWindows && (
-              <SettingRow label="Menubar icon" hint="What shows in the menu bar">
+              <SettingRow label="Menu bar icon" hint="What shows in the menu bar">
                 <div
                   role="radiogroup"
-                  aria-label="Menubar icon style"
+                  aria-label="Menu bar icon style"
                   className="flex items-center gap-1"
                 >
                   {MENUBAR_ICON_STYLE_OPTIONS.map((option) => {
@@ -533,7 +533,7 @@ export function SettingsPage({
             )}
 
             <SettingRow
-              label="Tray metric"
+              label={isWindows ? "Tray metric" : "Menu bar metric"}
               hint="Prefer weekly when a provider reports it."
               htmlFor="setting-tray-metric"
             >
@@ -552,12 +552,16 @@ export function SettingsPage({
             </SettingRow>
 
             <SettingRow
-              label="Tray tooltip"
-              hint="On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
+              label={isWindows ? "Tray tooltip" : "Menu bar tooltip"}
+              hint={
+                isWindows
+                  ? "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
+                  : "Hover the menu bar icon to see enabled provider readings."
+              }
             >
               <span
                 className="inline-flex items-center gap-1.5 text-[13px] font-semibold tabular-nums"
-                aria-label={`Current tray reading: ${traySettingsPreview.providerPercentText}`}
+                aria-label={`Current ${isWindows ? "tray" : "menu bar"} reading: ${traySettingsPreview.providerPercentText}`}
               >
                 <BrandMark size={16} alt="" />
                 {traySettingsPreview.providerPercentText}
@@ -595,8 +599,12 @@ export function SettingsPage({
             />
 
             <SettingRow
-              label="Start with Windows"
-              hint="Open QuackQuota in the notification area."
+              label={isWindows ? "Start with Windows" : "Start at login"}
+              hint={
+                isWindows
+                  ? "Open QuackQuota in the notification area."
+                  : "Open QuackQuota in the menu bar at login."
+              }
               htmlFor="setting-start-on-login"
             >
               <QqCheckbox

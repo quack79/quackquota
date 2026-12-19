@@ -664,4 +664,23 @@ describe("opencode-go plugin", () => {
       ],
     });
   });
+
+  it("reads the macOS OpenCode auth and database paths", async () => {
+    const ctx = makeCtx();
+    ctx.app.platform = "macos";
+    setAuth(ctx, "mac-go-key");
+    setHistoryQuery(ctx, [], { credentials: [oauthCredentialRow()] });
+    setHttp(ctx, {
+      [USAGE_URL]: { status: 200, headers: {}, bodyText: usageBody() },
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+
+    expect(result.plan).toBe("Go");
+    expect(ctx.host.fs.exists(AUTH_PATH)).toBe(true);
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    const call = ctx.host.http.request.mock.calls[0][0];
+    expect(call.headers.Authorization).toBe("Bearer mac-go-key");
+  });
 });

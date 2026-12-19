@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   autostartDisableMock: vi.fn(),
   autostartIsEnabledMock: vi.fn(),
   renderTrayBarsIconMock: vi.fn(),
+  renderTrayTemplateIconMock: vi.fn(),
   probeHandlers: null as null | { onResult: (output: any) => void; onBatchComplete: () => void },
   trayGetByIdMock: vi.fn(),
   traySetIconMock: vi.fn(),
@@ -118,6 +119,7 @@ vi.mock("@/lib/tray-bars-icon", async () => {
     ...actual,
     getTrayIconSizePx: () => 36,
     renderTrayBarsIcon: state.renderTrayBarsIconMock,
+    renderTrayTemplateIcon: state.renderTrayTemplateIconMock,
   }
 })
 
@@ -199,6 +201,7 @@ describe("App", () => {
     state.autostartDisableMock.mockReset()
     state.autostartIsEnabledMock.mockReset()
     state.renderTrayBarsIconMock.mockReset()
+    state.renderTrayTemplateIconMock.mockReset()
     state.trayGetByIdMock.mockReset()
     state.traySetIconMock.mockReset()
     state.traySetIconAsTemplateMock.mockReset()
@@ -231,6 +234,7 @@ describe("App", () => {
     state.autostartDisableMock.mockResolvedValue(undefined)
     state.autostartIsEnabledMock.mockResolvedValue(false)
     state.renderTrayBarsIconMock.mockResolvedValue({})
+    state.renderTrayTemplateIconMock.mockResolvedValue({})
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get() {
@@ -581,8 +585,8 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    await userEvent.click(await screen.findByRole("button", { name: "Tray" }))
-    expect(screen.getByText("Menubar icon")).toBeVisible()
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    expect(screen.getByText("Menu bar icon")).toBeVisible()
     const barsRadio = await screen.findByRole("radio", { name: "Bars" })
     await userEvent.click(barsRadio)
     expect(state.saveMenubarIconStyleMock).toHaveBeenCalledWith("bars")
@@ -599,8 +603,8 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    await userEvent.click(await screen.findByRole("button", { name: "Tray" }))
-    expect(screen.getByText("Menubar icon")).toBeVisible()
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    expect(screen.getByText("Menu bar icon")).toBeVisible()
     const donutRadio = await screen.findByRole("radio", { name: "Donut" })
     await userEvent.click(donutRadio)
     expect(state.saveMenubarIconStyleMock).toHaveBeenCalledWith("donut")
@@ -649,9 +653,9 @@ describe("App", () => {
 
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("button", { name: "Tray" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
 
-    await userEvent.selectOptions(screen.getByLabelText("Tray metric"), "weekly")
+    await userEvent.selectOptions(screen.getByLabelText("Menu bar metric"), "weekly")
     expect(state.saveMenubarMetricMock).toHaveBeenCalledWith("weekly")
 
     await waitFor(() => {
@@ -711,8 +715,8 @@ describe("App", () => {
 
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("button", { name: "Tray" }))
-    await userEvent.selectOptions(screen.getByLabelText("Tray metric"), "weekly")
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    await userEvent.selectOptions(screen.getByLabelText("Menu bar metric"), "weekly")
 
     // Cursor has no weekly line -> falls back to its primary, so the list is mixed
     // and every line gets a metric tag.
@@ -810,7 +814,7 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
     await userEvent.click(await screen.findByRole("button", { name: "System" }))
-    await userEvent.click(screen.getByRole("checkbox", { name: "Start with Windows" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
     expect(state.saveStartOnLoginMock).toHaveBeenCalledWith(true)
   })
 
@@ -834,7 +838,7 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
     await userEvent.click(await screen.findByRole("button", { name: "System" }))
-    await userEvent.click(screen.getByRole("checkbox", { name: "Start with Windows" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
 
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith("Failed to save start on login:", expect.any(Error))
@@ -868,7 +872,7 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
     await userEvent.click(await screen.findByRole("button", { name: "System" }))
-    await userEvent.click(screen.getByRole("checkbox", { name: "Start with Windows" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
 
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith("Failed to update start on login:", expect.any(Error))
@@ -929,7 +933,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("button", { name: "Tray" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
     await userEvent.click(await screen.findByRole("radio", { name: "Bars" }))
 
     await waitFor(() =>

@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener"
 import { BrandMark } from "@/components/qq/brand-mark"
 import { QqButton } from "@/components/qq/qq-button"
 import type { UpdateStatus } from "@/hooks/use-app-update"
+import { isWindows } from "@/lib/platform"
 
 export interface AboutPageProps {
   version: string
@@ -65,7 +66,7 @@ export function AboutPage({
       <p className="max-w-[38ch] text-[13px] text-qq-muted">
         Version {version} · MIT license
         <br />
-        AI usage monitoring for Windows.
+        AI usage monitoring for {isWindows ? "Windows" : "macOS"}.
       </p>
       <p className="max-w-[38ch] text-[13px] text-qq-muted">
         An unofficial fork of{" "}

@@ -2,9 +2,11 @@ import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { SettingRow } from "@/components/settings/setting-row"
 import { QqButton } from "@/components/qq/qq-button"
+import { isWindows } from "@/lib/platform"
 
-const LOG_LEVEL_HINT =
-  "Errors only by default. Change it from the tray icon's right-click menu under Debug Level."
+const LOG_LEVEL_HINT = isWindows
+  ? "Errors only by default. Change it from the tray icon's right-click menu under Debug Level."
+  : "Errors only by default. Change it from the menu bar icon's right-click menu under Debug Level."
 
 export function DiagnosticsPage() {
   const [logPath, setLogPath] = useState<string | null>(null)
