@@ -1,0 +1,292 @@
+import { openUrl } from "@tauri-apps/plugin-opener"
+import { ExternalLink } from "lucide-react"
+import { ProviderApiKey } from "@/components/provider-api-key"
+import { ProviderErrorNote } from "@/components/provider-error-note"
+import { QqButton } from "@/components/qq/qq-button"
+import { LocalTokenChart } from "@/components/quota/local-token-chart"
+import { WindowDetailSection } from "@/components/quota/window-detail"
+import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
+import { useGbpRate, type GbpQuote } from "@/lib/gbp-rate"
+import type { MetricLine } from "@/lib/plugin-types"
+import {
+  formatAllowanceValue,
+  formatBalanceAmount,
+  formatClockTime,
+  formatResetLabel,
+  getBarChartLines,
+  getDetailLines,
+  getOverviewTextLine,
+  getPrimaryProgressLine,
+  getWeeklyProgressLine,
+  getWindowDetail,
+  type ProgressLine,
+} from "@/lib/quota-view"
+import type {
+  BalanceCurrency,
+  DisplayMode,
+  ResetTimerDisplayMode,
+  TimeFormatMode,
+} from "@/lib/settings"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+
+const API_KEY_PROVIDER_IDS: Record<string, true> = {
+  openrouter: true,
+  cheaperinference: true,
+}
+
+export type ProviderDetailContentProps = {
+  plugin: DisplayPluginState
+  now: number
+  onRetry?: (credentialsChanged?: boolean) => void
+  onBack?: () => void
+  onOpenSettings?: () => void
+  displayMode: DisplayMode
+  resetTimerDisplayMode: ResetTimerDisplayMode
+  timeFormatMode: TimeFormatMode
+  onResetTimerDisplayModeToggle?: () => void
+}
+
+function detailValueText({
+  line,
+  displayMode,
+  resetTimerDisplayMode,
+  timeFormatMode,
+  now,
+  currency,
+  gbpQuote,
+}: {
+  line: MetricLine
+  displayMode: DisplayMode
+  resetTimerDisplayMode: ResetTimerDisplayMode
+  timeFormatMode: TimeFormatMode
+  now: number
+  currency: BalanceCurrency
+  gbpQuote: GbpQuote | null
+}): string {
+  switch (line.type) {
+    case "text":
+      return typeof line.amountUsd === "number"
+        ? formatBalanceAmount(line.amountUsd, currency, gbpQuote)
+        : line.value
+    case "badge":
+      return line.text
+    case "progress": {
+      const allowance = formatAllowanceValue(line.used, line.limit, line.format, displayMode)
+      const reset = formatResetLabel(line.resetsAt, {
+        now,
+        resetTimerDisplayMode,
+        timeFormatMode,
+      })
+      return reset ? `${allowance} · ${reset}` : allowance
+    }
+    case "barChart":
+      return ""
+  }
+}
+
+function topLineText(
+  line: MetricLine,
+  currency: BalanceCurrency,
+  gbpQuote: GbpQuote | null
+): string | null {
+  if (line.type === "text") {
+    return typeof line.amountUsd === "number"
+      ? formatBalanceAmount(line.amountUsd, currency, gbpQuote)
+      : line.value
+  }
+  if (line.type === "badge") return line.text
+  return null
+}
+
+export function ProviderDetailContent({
+  plugin,
+  now,
+  onRetry,
+  onBack,
+  onOpenSettings,
+  displayMode,
+  resetTimerDisplayMode,
+  timeFormatMode,
+  onResetTimerDisplayModeToggle,
+}: ProviderDetailContentProps) {
+  const currency = useAppPreferencesStore((state) => state.balanceCurrency)
+  const { quote } = useGbpRate(currency === "GBP")
+  const gbpQuote = currency === "GBP" ? quote : null
+
+  const primary = getPrimaryProgressLine(plugin)
+  const weekly = getWeeklyProgressLine(plugin)
+  const progressLines: ProgressLine[] = []
+  if (primary) progressLines.push(primary.line)
+  if (weekly && weekly.label !== primary?.line.label) {
+    progressLines.push(weekly)
+  }
+
+  const windowDetails = progressLines.map((line) =>
+    getWindowDetail(line, {
+      displayMode,
+      resetTimerDisplayMode,
+      timeFormatMode,
+      now,
+      currency,
+      gbpQuote,
+    })
+  )
+
+  const topLine = progressLines.length === 0 ? getOverviewTextLine(plugin) : null
+  const topText =
+    topLine != null ? topLineText(topLine, currency, gbpQuote) : null
+  const topLineAmountUsd =
+    topLine?.type === "text" && typeof topLine.amountUsd === "number"
+      ? topLine.amountUsd
+      : null
+
+  const chartLines = getBarChartLines(plugin).filter((line) => line.points.length > 0)
+  const excludedLabels = [
+    ...progressLines.map((line) => line.label),
+    ...(topLine ? [topLine.label] : []),
+  ]
+  const moreLines = getDetailLines(plugin, excludedLabels).filter(
+    (line) => line.type !== "barChart"
+  )
+
+  const links = (plugin.meta.links ?? [])
+    .map((link) => ({ label: link.label.trim(), url: link.url.trim() }))
+    .filter(
+      (link) =>
+        link.label.length > 0 &&
+        link.url.length > 0 &&
+        (link.url.startsWith("https://") || link.url.startsWith("http://"))
+    )
+
+  const isApiKeyProvider = API_KEY_PROVIDER_IDS[plugin.meta.id] === true
+  const showGbpFallbackNote = currency === "GBP" && !quote && topLineAmountUsd !== null
+  const hasAnyData = plugin.data != null
+
+  return (
+    <div className="grid gap-3 px-4 py-3">
+      <div>
+        <ProviderErrorNote
+          plugin={plugin}
+          now={now}
+          timeFormatMode={timeFormatMode}
+          onRetry={onRetry}
+          onOpenSettings={onOpenSettings}
+        />
+        {windowDetails.map((detail) => (
+          <WindowDetailSection
+            key={detail.label}
+            detail={detail}
+            providerName={plugin.meta.name}
+            timeFormatMode={timeFormatMode}
+            onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
+          />
+        ))}
+        {topLine && topText !== null ? (
+          <section
+            aria-label={topLine.label}
+            className="qq-tone-normal border-b border-qq-line pb-3 pt-0.5 last:border-b-0"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-[15px] font-[670]">{topLine.label}</h3>
+              <strong className="text-[22px] font-bold leading-[1.24] tracking-[-0.028em] text-[var(--qq-tone)]">
+                {topText}
+              </strong>
+            </div>
+            {plugin.lastUpdatedAt != null ? (
+              <p className="mt-1 text-[11px] text-qq-muted">
+                Checked {formatClockTime(plugin.lastUpdatedAt, timeFormatMode)}
+              </p>
+            ) : null}
+            {showGbpFallbackNote ? (
+              <p className="mt-1 text-[11px] text-qq-muted">
+                GBP conversion unavailable; showing USD.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+        {progressLines.length === 0 && !topLine ? (
+          plugin.loading && !hasAnyData ? (
+            <p role="status" className="text-[12px] text-qq-muted">
+              Loading usage…
+            </p>
+          ) : !hasAnyData && !plugin.error ? (
+            <p className="text-[12px] text-qq-muted">
+              No reading yet. Check the provider&apos;s connection and refresh.
+            </p>
+          ) : null
+        ) : null}
+      </div>
+
+      {chartLines.map((line, index) => (
+        <LocalTokenChart key={`${line.label}-${index}`} points={line.points} now={now} />
+      ))}
+
+      {moreLines.length > 0 ? (
+        <details className="border-t border-qq-line">
+          <summary className="cursor-pointer py-[9px] font-[640]">
+            More from {plugin.meta.name}
+          </summary>
+          <dl className="grid grid-cols-[1fr_auto] items-baseline gap-x-2.5 gap-y-[5px] text-[12px]">
+            {moreLines.map((line, index) => (
+              <div key={`${line.label}-${index}`} className="contents">
+                <dt className="text-qq-muted">{line.label}</dt>
+                <dd className="text-right">
+                  {detailValueText({
+                    line,
+                    displayMode,
+                    resetTimerDisplayMode,
+                    timeFormatMode,
+                    now,
+                    currency,
+                    gbpQuote,
+                  })}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ) : null}
+
+      {isApiKeyProvider ? (
+        <details className="border-t border-qq-line">
+          <summary className="cursor-pointer py-[9px] font-[640]">API key</summary>
+          <p className="text-[12px] text-qq-muted">
+            API keys are saved in Windows Credential Manager.
+          </p>
+          <ProviderApiKey
+            key={plugin.meta.id}
+            providerId={plugin.meta.id}
+            disabled={plugin.loading}
+            onChanged={() => onRetry?.(true)}
+          />
+        </details>
+      ) : null}
+
+      {onBack ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <QqButton variant="dim" onClick={onBack}>
+            All providers
+          </QqButton>
+        </div>
+      ) : null}
+
+      {links.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {links.map((link) => (
+            <button
+              key={`${link.label}-${link.url}`}
+              type="button"
+              onClick={() => {
+                openUrl(link.url).catch(console.error)
+              }}
+              className="inline-flex min-h-7 items-center gap-1 rounded-[6px] px-1.5 text-[12px] font-semibold text-qq-green underline-offset-[3px] hover:bg-qq-lift hover:underline"
+            >
+              {link.label}
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}

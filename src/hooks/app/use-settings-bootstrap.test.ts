@@ -16,6 +16,7 @@ const {
   loadMenubarMetricMock,
   loadPluginSettingsMock,
   loadResetTimerDisplayModeMock,
+  loadRowDensityMock,
   loadStartOnLoginMock,
   loadThemeModeMock,
   loadTimeFormatModeMock,
@@ -38,6 +39,7 @@ const {
   loadMenubarMetricMock: vi.fn(),
   loadPluginSettingsMock: vi.fn(),
   loadResetTimerDisplayModeMock: vi.fn(),
+  loadRowDensityMock: vi.fn(),
   loadStartOnLoginMock: vi.fn(),
   loadThemeModeMock: vi.fn(),
   loadTimeFormatModeMock: vi.fn(),
@@ -66,6 +68,7 @@ vi.mock("@/lib/settings", () => ({
   DEFAULT_MENUBAR_ICON_STYLE: "provider",
   DEFAULT_MENUBAR_METRIC: "default",
   DEFAULT_RESET_TIMER_DISPLAY_MODE: "relative",
+  DEFAULT_ROW_DENSITY: "comfortable",
   DEFAULT_START_ON_LOGIN: false,
   DEFAULT_THEME_MODE: "system",
   DEFAULT_TIME_FORMAT_MODE: "auto",
@@ -77,6 +80,7 @@ vi.mock("@/lib/settings", () => ({
   loadMenubarMetric: loadMenubarMetricMock,
   loadPluginSettings: loadPluginSettingsMock,
   loadResetTimerDisplayMode: loadResetTimerDisplayModeMock,
+  loadRowDensity: loadRowDensityMock,
   loadStartOnLogin: loadStartOnLoginMock,
   loadThemeMode: loadThemeModeMock,
   loadTimeFormatMode: loadTimeFormatModeMock,
@@ -95,6 +99,7 @@ function createArgs() {
     setAutoUpdateInterval: vi.fn(),
     setThemeMode: vi.fn(),
     setDisplayMode: vi.fn(),
+    setRowDensity: vi.fn(),
     setResetTimerDisplayMode: vi.fn(),
     setTimeFormatMode: vi.fn(),
     setGlobalShortcut: vi.fn(),
@@ -124,6 +129,7 @@ describe("useSettingsBootstrap", () => {
     loadMenubarMetricMock.mockReset()
     loadPluginSettingsMock.mockReset()
     loadResetTimerDisplayModeMock.mockReset()
+    loadRowDensityMock.mockReset()
     loadStartOnLoginMock.mockReset()
     loadThemeModeMock.mockReset()
     loadTimeFormatModeMock.mockReset()
@@ -151,6 +157,7 @@ describe("useSettingsBootstrap", () => {
     loadThemeModeMock.mockResolvedValue("dark")
     loadDisplayModeMock.mockResolvedValue("used")
     loadResetTimerDisplayModeMock.mockResolvedValue("relative")
+    loadRowDensityMock.mockResolvedValue("comfortable")
     loadTimeFormatModeMock.mockResolvedValue("auto")
     loadGlobalShortcutMock.mockResolvedValue("CommandOrControl+Shift+O")
     loadMenubarIconStyleMock.mockResolvedValue("provider")
@@ -216,6 +223,17 @@ describe("useSettingsBootstrap", () => {
     })
 
     errorSpy.mockRestore()
+  })
+
+  it("applies the stored row density", async () => {
+    loadRowDensityMock.mockResolvedValueOnce("compact")
+    const args = createArgs()
+
+    renderHook(() => useSettingsBootstrap(args))
+
+    await waitFor(() => {
+      expect(args.setRowDensity).toHaveBeenCalledWith("compact")
+    })
   })
 
   it("hydrates cards from cached usage snapshots before the live probe", async () => {

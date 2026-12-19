@@ -6,6 +6,8 @@ export type SettingsPluginState = {
   id: string
   name: string
   enabled: boolean
+  iconUrl: string
+  brandColor?: string
 }
 
 type UseSettingsPluginListArgs = {
@@ -19,15 +21,17 @@ export function useSettingsPluginList({ pluginSettings, pluginsMeta }: UseSettin
     const pluginMap = new Map(pluginsMeta.map((plugin) => [plugin.id, plugin]))
 
     return pluginSettings.order
-      .map((id) => {
+      .map((id): SettingsPluginState | null => {
         const meta = pluginMap.get(id)
         if (!meta) return null
         return {
           id,
           name: meta.name,
           enabled: !pluginSettings.disabled.includes(id),
+          iconUrl: meta.iconUrl,
+          brandColor: meta.brandColor,
         }
       })
-      .filter((plugin): plugin is SettingsPluginState => Boolean(plugin))
+      .filter((plugin): plugin is SettingsPluginState => plugin !== null)
   }, [pluginSettings, pluginsMeta])
 }

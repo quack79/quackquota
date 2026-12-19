@@ -10,14 +10,11 @@ import { useSettingsPluginList } from "@/hooks/app/use-settings-plugin-list"
 import { useSettingsSystemActions } from "@/hooks/app/use-settings-system-actions"
 import { useSettingsTheme } from "@/hooks/app/use-settings-theme"
 import { useTrayIcon } from "@/hooks/app/use-tray-icon"
-import { REFRESH_COOLDOWN_MS, savePluginSettings } from "@/lib/settings"
-import { type PluginContextAction } from "@/components/side-nav"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 
 const TRAY_PROBE_DEBOUNCE_MS = 500
-const TRAY_SETTINGS_DEBOUNCE_MS = 2000
 
 function App() {
   const {
@@ -51,6 +48,7 @@ function App() {
     setThemeMode,
     displayMode,
     setDisplayMode,
+    setRowDensity,
     menubarIconStyle,
     setMenubarIconStyle,
     menubarMetric,
@@ -68,6 +66,7 @@ function App() {
       setThemeMode: state.setThemeMode,
       displayMode: state.displayMode,
       setDisplayMode: state.setDisplayMode,
+      setRowDensity: state.setRowDensity,
       menubarIconStyle: state.menubarIconStyle,
       setMenubarIconStyle: state.setMenubarIconStyle,
       menubarMetric: state.menubarMetric,
@@ -123,6 +122,7 @@ function App() {
     setAutoUpdateInterval,
     setThemeMode,
     setDisplayMode,
+    setRowDensity,
     setMenubarIconStyle,
     setMenubarMetric,
     setResetTimerDisplayMode,
@@ -172,6 +172,7 @@ function App() {
   const {
     handleReorder,
     handleToggle,
+    handleSetEnabled,
   } = useSettingsPluginActions({
     pluginSettings,
     setPluginSettings,
@@ -186,7 +187,7 @@ function App() {
     pluginsMeta,
   })
 
-  const { displayPlugins, navPlugins, selectedPlugin } = useAppPluginViews({
+  const { displayPlugins, selectedPlugin } = useAppPluginViews({
     activeView,
     setActiveView,
     pluginSettings,
@@ -194,66 +195,19 @@ function App() {
     pluginStates,
   })
 
-  const pluginSettingsRef = useRef(pluginSettings)
-  useEffect(() => {
-    pluginSettingsRef.current = pluginSettings
-  }, [pluginSettings])
-
-  const handlePluginContextAction = useCallback(
-    (pluginId: string, action: PluginContextAction) => {
-      if (action === "reload") {
-        handleRetryPlugin(pluginId)
-        return
-      }
-
-      const currentSettings = pluginSettingsRef.current
-      if (!currentSettings) return
-      const alreadyDisabled = currentSettings.disabled.includes(pluginId)
-      if (alreadyDisabled) return
-
-      const nextSettings = {
-        ...currentSettings,
-        disabled: [...currentSettings.disabled, pluginId],
-      }
-      setPluginSettings(nextSettings)
-      scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin toggle:", error)
-      })
-
-      if (activeView === pluginId) {
-        setActiveView("home")
-      }
-    },
-    [activeView, handleRetryPlugin, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
-  )
-
-  const isPluginRefreshAvailable = useCallback(
-    (pluginId: string) => {
-      const pluginState = pluginStates[pluginId]
-      if (!pluginState) return true
-      if (pluginState.loading) return false
-      if (!pluginState.lastManualRefreshAt) return true
-      return Date.now() - pluginState.lastManualRefreshAt >= REFRESH_COOLDOWN_MS
-    },
-    [pluginStates]
-  )
-
   return (
     <AppShell
       onRefreshAll={handleRefreshAll}
-      navPlugins={navPlugins}
       displayPlugins={displayPlugins}
       settingsPlugins={settingsPlugins}
       autoUpdateNextAt={autoUpdateNextAt}
       selectedPlugin={selectedPlugin}
-      onPluginContextAction={handlePluginContextAction}
-      isPluginRefreshAvailable={isPluginRefreshAvailable}
-      onNavReorder={handleReorder}
       appContentProps={{
         onRetryPlugin: handleRetryPlugin,
         onReorder: handleReorder,
         onToggle: handleToggle,
+        onSetEnabled: handleSetEnabled,
+        onOpenSettings: () => setActiveView("settings"),
         onAutoUpdateIntervalChange: handleAutoUpdateIntervalChange,
         onThemeModeChange: handleThemeModeChange,
         onDisplayModeChange: handleDisplayModeChange,

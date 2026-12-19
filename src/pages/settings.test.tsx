@@ -1,294 +1,368 @@
-import { cleanup, render, screen } from "@testing-library/react"
-import type { ReactNode } from "react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import type { ComponentProps } from "react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  saveBalanceCurrency,
+  saveKeepWindowOpen,
+  saveRowDensity,
+} from "@/lib/settings"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
-let latestOnDragEnd: ((event: any) => void) | undefined
-
-vi.mock("@dnd-kit/core", () => ({
-  DndContext: ({ children, onDragEnd }: { children: ReactNode; onDragEnd?: (event: any) => void }) => {
-    latestOnDragEnd = onDragEnd
-    return <div data-testid="dnd-context">{children}</div>
-  },
-  closestCenter: vi.fn(),
-  PointerSensor: class {},
-  KeyboardSensor: class {},
-  useSensor: vi.fn((_sensor: any, options?: any) => ({ sensor: _sensor, options })),
-  useSensors: vi.fn((...sensors: any[]) => sensors),
-}))
-
-vi.mock("@dnd-kit/sortable", () => ({
-  arrayMove: (items: any[], from: number, to: number) => {
-    const next = [...items]
-    const [moved] = next.splice(from, 1)
-    next.splice(to, 0, moved)
-    return next
-  },
-  SortableContext: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  sortableKeyboardCoordinates: vi.fn(),
-  useSortable: () => ({
-    attributes: {},
-    listeners: {},
-    setNodeRef: vi.fn(),
-    transform: null,
-    transition: undefined,
-    isDragging: false,
-  }),
-  verticalListSortingStrategy: vi.fn(),
-}))
-
-vi.mock("@dnd-kit/utilities", () => ({
-  CSS: { Transform: { toString: () => "" } },
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
+  saveBalanceCurrency: vi.fn(),
+  saveRowDensity: vi.fn(),
+  saveKeepWindowOpen: vi.fn(),
 }))
 
 import { SettingsPage } from "@/pages/settings"
 
-const defaultProps = {
-  plugins: [{ id: "a", name: "Alpha", enabled: true }],
-  onReorder: vi.fn(),
-  onToggle: vi.fn(),
-  autoUpdateInterval: 15 as const,
-  onAutoUpdateIntervalChange: vi.fn(),
-  themeMode: "system" as const,
-  onThemeModeChange: vi.fn(),
-  displayMode: "used" as const,
-  onDisplayModeChange: vi.fn(),
-  resetTimerDisplayMode: "relative" as const,
-  onResetTimerDisplayModeChange: vi.fn(),
-  timeFormatMode: "auto" as const,
-  onTimeFormatModeChange: vi.fn(),
-  menubarIconStyle: "provider" as const,
-  onMenubarIconStyleChange: vi.fn(),
-  menubarMetric: "default" as const,
-  onMenubarMetricChange: vi.fn(),
-  traySettingsPreview: {
-    bars: [{ id: "a", fraction: 0.7 }],
-    providerBars: [{ id: "a", fraction: 0.7 }],
-    providerIconUrl: "icon-a",
-    providerPercentText: "70%",
-  },
-  globalShortcut: null,
-  onGlobalShortcutChange: vi.fn(),
-  startOnLogin: false,
-  onStartOnLoginChange: vi.fn(),
+function createProps(
+  overrides: Partial<ComponentProps<typeof SettingsPage>> = {}
+): ComponentProps<typeof SettingsPage> {
+  return {
+    plugins: [
+      { id: "a", name: "Alpha", enabled: true, iconUrl: "/alpha.svg", brandColor: "#336699" },
+      { id: "b", name: "Beta", enabled: false, iconUrl: "/beta.svg" },
+      { id: "c", name: "Gamma", enabled: true, iconUrl: "/gamma.svg" },
+    ],
+    onReorder: vi.fn(),
+    onToggle: vi.fn(),
+    autoUpdateInterval: 15 as const,
+    onAutoUpdateIntervalChange: vi.fn(),
+    themeMode: "system" as const,
+    onThemeModeChange: vi.fn(),
+    displayMode: "used" as const,
+    onDisplayModeChange: vi.fn(),
+    resetTimerDisplayMode: "relative" as const,
+    onResetTimerDisplayModeChange: vi.fn(),
+    timeFormatMode: "auto" as const,
+    onTimeFormatModeChange: vi.fn(),
+    menubarIconStyle: "provider" as const,
+    onMenubarIconStyleChange: vi.fn(),
+    menubarMetric: "default" as const,
+    onMenubarMetricChange: vi.fn(),
+    traySettingsPreview: {
+      bars: [{ id: "a", fraction: 0.7 }],
+      providerBars: [{ id: "a", fraction: 0.7 }],
+      providerIconUrl: "icon-a",
+      providerPercentText: "70%",
+    },
+    globalShortcut: null,
+    onGlobalShortcutChange: vi.fn(),
+    startOnLogin: false,
+    onStartOnLoginChange: vi.fn(),
+    onShowAbout: vi.fn(),
+    onOpenDiagnostics: vi.fn(),
+    ...overrides,
+  }
 }
+
+async function openTab(name: "Display" | "Providers" | "Tray" | "System") {
+  await userEvent.click(screen.getByRole("button", { name }))
+}
+
+beforeEach(() => {
+  useAppPreferencesStore.getState().resetState()
+  vi.mocked(saveBalanceCurrency).mockResolvedValue(undefined)
+  vi.mocked(saveRowDensity).mockResolvedValue(undefined)
+  vi.mocked(saveKeepWindowOpen).mockResolvedValue(undefined)
+})
 
 afterEach(() => {
   cleanup()
 })
 
-describe("SettingsPage", () => {
-  it("toggles plugins", async () => {
-    const onToggle = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        plugins={[
-          { id: "b", name: "Beta", enabled: false },
-        ]}
-        onToggle={onToggle}
-      />
-    )
-    const checkboxes = screen.getAllByRole("checkbox")
-    await userEvent.click(checkboxes[checkboxes.length - 1])
-    expect(onToggle).toHaveBeenCalledWith("b")
-  })
+describe("SettingsPage tabs", () => {
+  it("shows Display first and switches between tabs", async () => {
+    render(<SettingsPage {...createProps()} />)
 
-  it("reorders plugins on drag end", () => {
-    const onReorder = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        plugins={[
-          { id: "a", name: "Alpha", enabled: true },
-          { id: "b", name: "Beta", enabled: true },
-        ]}
-        onReorder={onReorder}
-      />
-    )
-    latestOnDragEnd?.({ active: { id: "a" }, over: { id: "b" } })
-    expect(onReorder).toHaveBeenCalledWith(["b", "a"])
-  })
+    const displayTab = screen.getByRole("button", { name: "Display" })
+    const providersTab = screen.getByRole("button", { name: "Providers" })
+    const trayTab = screen.getByRole("button", { name: "Tray" })
+    const systemTab = screen.getByRole("button", { name: "System" })
+    expect(displayTab).toHaveAttribute("aria-pressed", "true")
+    expect(providersTab).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByLabelText("Theme")).toBeInTheDocument()
 
-  it("ignores invalid drag end", () => {
-    const onReorder = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onReorder={onReorder}
-      />
-    )
-    latestOnDragEnd?.({ active: { id: "a" }, over: null })
-    latestOnDragEnd?.({ active: { id: "a" }, over: { id: "a" } })
-    expect(onReorder).not.toHaveBeenCalled()
-  })
+    await openTab("Providers")
+    expect(providersTab).toHaveAttribute("aria-pressed", "true")
+    expect(displayTab).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByRole("searchbox", { name: "Find a provider" })).toBeInTheDocument()
+    expect(screen.queryByLabelText("Theme")).toBeNull()
 
-  it("updates auto-update interval", async () => {
-    const onAutoUpdateIntervalChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onAutoUpdateIntervalChange={onAutoUpdateIntervalChange}
-      />
-    )
-    await userEvent.click(screen.getByText("30 min"))
-    expect(onAutoUpdateIntervalChange).toHaveBeenCalledWith(30)
-  })
+    await openTab("Tray")
+    expect(trayTab).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByLabelText("Tray metric")).toBeInTheDocument()
 
-  it("shows auto-update helper text", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("How obsessive are you")).toBeInTheDocument()
-  })
+    await openTab("System")
+    expect(systemTab).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByLabelText("Refresh interval")).toBeInTheDocument()
 
-  it("renders app theme section with theme options", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("App Theme")).toBeInTheDocument()
-    expect(screen.getByText("How it looks around here")).toBeInTheDocument()
-    expect(screen.getByText("System")).toBeInTheDocument()
-    expect(screen.getByText("Light")).toBeInTheDocument()
-    expect(screen.getByText("Dark")).toBeInTheDocument()
+    await openTab("Display")
+    expect(displayTab).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByLabelText("Theme")).toBeInTheDocument()
   })
+})
 
-  it("updates theme mode", async () => {
+describe("SettingsPage Display tab", () => {
+  it("changes theme mode", async () => {
     const onThemeModeChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onThemeModeChange={onThemeModeChange}
-      />
-    )
-    await userEvent.click(screen.getByText("Dark"))
+    render(<SettingsPage {...createProps({ onThemeModeChange })} />)
+
+    expect(screen.getByText("Follow Windows or choose a theme.")).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText("Theme"), "dark")
     expect(onThemeModeChange).toHaveBeenCalledWith("dark")
   })
 
-  it("updates display mode", async () => {
+  it("changes allowance display mode", async () => {
     const onDisplayModeChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onDisplayModeChange={onDisplayModeChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: "Left" }))
+    render(<SettingsPage {...createProps({ onDisplayModeChange })} />)
+
+    const select = screen.getByLabelText("Allowance")
+    expect(select).toHaveValue("used")
+    await userEvent.selectOptions(select, "left")
     expect(onDisplayModeChange).toHaveBeenCalledWith("left")
   })
 
-  it("updates reset timer display mode", async () => {
+  it("changes reset labels between countdown and clock time", async () => {
     const onResetTimerDisplayModeChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onResetTimerDisplayModeChange={onResetTimerDisplayModeChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: /Absolute/ }))
+    render(<SettingsPage {...createProps({ onResetTimerDisplayModeChange })} />)
+
+    const select = screen.getByLabelText("Reset labels")
+    expect(select).toHaveValue("relative")
+    expect(screen.getByRole("option", { name: "Countdown" })).toBeInTheDocument()
+    expect(screen.getByRole("option", { name: "Clock time" })).toBeInTheDocument()
+    await userEvent.selectOptions(select, "absolute")
     expect(onResetTimerDisplayModeChange).toHaveBeenCalledWith("absolute")
   })
 
-  it("renders renamed usage section heading", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("Usage Mode")).toBeInTheDocument()
-  })
-
-  it("renders reset timers section heading", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("Reset Timers")).toBeInTheDocument()
-  })
-
-  it("renders time format section heading", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("Time Format")).toBeInTheDocument()
-    expect(screen.getByText("12-hour or 24-hour clock")).toBeInTheDocument()
-  })
-
-  it("updates time format mode to 12h", async () => {
+  it("changes clock format with System label for auto", async () => {
     const onTimeFormatModeChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onTimeFormatModeChange={onTimeFormatModeChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: "12-hour" }))
+    render(<SettingsPage {...createProps({ onTimeFormatModeChange })} />)
+
+    const select = screen.getByLabelText("Clock format")
+    expect(select).toHaveValue("auto")
+    expect(within(select).getByRole("option", { name: "System" })).toBeInTheDocument()
+    expect(within(select).getByRole("option", { name: "12-hour" })).toBeInTheDocument()
+    expect(within(select).getByRole("option", { name: "24-hour" })).toBeInTheDocument()
+    await userEvent.selectOptions(select, "12h")
     expect(onTimeFormatModeChange).toHaveBeenCalledWith("12h")
-  })
-
-  it("updates time format mode to 24h", async () => {
-    const onTimeFormatModeChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onTimeFormatModeChange={onTimeFormatModeChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: "24-hour" }))
+    await userEvent.selectOptions(select, "24h")
     expect(onTimeFormatModeChange).toHaveBeenCalledWith("24h")
   })
 
-  it("renders menubar icon section", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("Menubar Icon")).toBeInTheDocument()
-    expect(screen.getByText("What shows in the menu bar")).toBeInTheDocument()
+  it("saves row density optimistically", async () => {
+    const { promise, resolve: resolveSave } = Promise.withResolvers<void>()
+    vi.mocked(saveRowDensity).mockReturnValue(promise)
+    render(<SettingsPage {...createProps()} />)
+
+    await userEvent.selectOptions(screen.getByLabelText("Row density"), "compact")
+    expect(useAppPreferencesStore.getState().rowDensity).toBe("compact")
+    expect(saveRowDensity).toHaveBeenCalledWith("compact")
+    resolveSave()
+    await waitFor(() => expect(screen.getByLabelText("Row density")).toBeEnabled())
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("clicking Bars triggers onMenubarIconStyleChange(\"bars\")", async () => {
+  it("reverts row density and reports an error when saving fails", async () => {
+    vi.mocked(saveRowDensity).mockRejectedValue(new Error("storage error"))
+    render(<SettingsPage {...createProps()} />)
+
+    await userEvent.selectOptions(screen.getByLabelText("Row density"), "compact")
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save row density.")
+    expect(useAppPreferencesStore.getState().rowDensity).toBe("comfortable")
+    expect(screen.getByLabelText("Row density")).toHaveValue("comfortable")
+  })
+
+  it("saves balance currency from the Display tab", async () => {
+    render(<SettingsPage {...createProps()} />)
+
+    const select = screen.getByLabelText("Balance currency")
+    expect(select).toHaveValue("USD")
+    await userEvent.selectOptions(select, "GBP")
+    expect(saveBalanceCurrency).toHaveBeenCalledWith("GBP")
+    await waitFor(() => expect(useAppPreferencesStore.getState().balanceCurrency).toBe("GBP"))
+    expect(select).toHaveValue("GBP")
+  })
+})
+
+describe("SettingsPage Providers tab", () => {
+  it("filters providers case-insensitively by name", async () => {
+    render(<SettingsPage {...createProps()} />)
+    await openTab("Providers")
+
+    const search = screen.getByRole("searchbox", { name: "Find a provider" })
+    await userEvent.type(search, "be")
+    expect(screen.getByRole("checkbox", { name: "Beta" })).toBeInTheDocument()
+    expect(screen.queryByRole("checkbox", { name: "Alpha" })).toBeNull()
+    expect(screen.queryByRole("checkbox", { name: "Gamma" })).toBeNull()
+
+    await userEvent.clear(search)
+    await userEvent.type(search, "zzz")
+    expect(screen.getByText("No matching providers")).toBeInTheDocument()
+  })
+
+  it("toggles a provider and mutes disabled provider names", async () => {
+    const onToggle = vi.fn()
+    render(<SettingsPage {...createProps({ onToggle })} />)
+    await openTab("Providers")
+
+    expect(screen.getByText("Beta")).toHaveClass("text-qq-muted")
+    expect(screen.getByText("Alpha")).not.toHaveClass("text-qq-muted")
+    await userEvent.click(screen.getByRole("checkbox", { name: "Alpha" }))
+    expect(onToggle).toHaveBeenCalledWith("a")
+  })
+
+  it("reorders providers with up and down buttons and disables the ends", async () => {
+    const onReorder = vi.fn()
+    render(<SettingsPage {...createProps({ onReorder })} />)
+    await openTab("Providers")
+
+    expect(screen.getByRole("button", { name: "Move Alpha up" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Move Gamma down" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Move Beta up" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Move Beta down" })).toBeEnabled()
+
+    await userEvent.click(screen.getByRole("button", { name: "Move Beta up" }))
+    expect(onReorder).toHaveBeenCalledWith(["b", "a", "c"])
+  })
+
+  it("moves providers down", async () => {
+    const onReorder = vi.fn()
+    render(<SettingsPage {...createProps({ onReorder })} />)
+    await openTab("Providers")
+
+    await userEvent.click(screen.getByRole("button", { name: "Move Beta down" }))
+    expect(onReorder).toHaveBeenCalledWith(["a", "c", "b"])
+  })
+})
+
+describe("SettingsPage Tray tab", () => {
+  it("renders menubar icon style picker and updates the style", async () => {
     const onMenubarIconStyleChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onMenubarIconStyleChange={onMenubarIconStyleChange}
-      />
-    )
+    render(<SettingsPage {...createProps({ onMenubarIconStyleChange })} />)
+    await openTab("Tray")
+
+    expect(screen.getByText("Menubar icon")).toBeInTheDocument()
+    expect(screen.getByText("What shows in the menu bar")).toBeInTheDocument()
+    expect(screen.getByRole("radio", { name: "Plugin" })).toHaveAttribute("aria-checked", "true")
+    await userEvent.click(screen.getByRole("radio", { name: "Donut" }))
+    expect(onMenubarIconStyleChange).toHaveBeenCalledWith("donut")
     await userEvent.click(screen.getByRole("radio", { name: "Bars" }))
     expect(onMenubarIconStyleChange).toHaveBeenCalledWith("bars")
   })
 
-  it("clicking Donut triggers onMenubarIconStyleChange(\"donut\")", async () => {
-    const onMenubarIconStyleChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onMenubarIconStyleChange={onMenubarIconStyleChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: "Donut" }))
-    expect(onMenubarIconStyleChange).toHaveBeenCalledWith("donut")
-  })
-
-  it("renders the menubar metric control", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.getByText("Metric")).toBeInTheDocument()
-    expect(screen.getByRole("radio", { name: "Default" })).toBeInTheDocument()
-    expect(screen.getByRole("radio", { name: "Weekly" })).toBeInTheDocument()
-  })
-
-  it("clicking Weekly triggers onMenubarMetricChange(\"weekly\")", async () => {
+  it("updates the tray metric", async () => {
     const onMenubarMetricChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onMenubarMetricChange={onMenubarMetricChange}
-      />
-    )
-    await userEvent.click(screen.getByRole("radio", { name: "Weekly" }))
+    render(<SettingsPage {...createProps({ onMenubarMetricChange })} />)
+    await openTab("Tray")
+
+    const select = screen.getByLabelText("Tray metric")
+    expect(select).toHaveValue("default")
+    expect(screen.getByRole("option", { name: "Primary" })).toBeInTheDocument()
+    expect(screen.getByRole("option", { name: "Weekly" })).toBeInTheDocument()
+    expect(screen.getByText("Prefer weekly when a provider reports it.")).toBeInTheDocument()
+    await userEvent.selectOptions(select, "weekly")
     expect(onMenubarMetricChange).toHaveBeenCalledWith("weekly")
   })
 
-  it("does not render removed bar icon controls", () => {
-    render(<SettingsPage {...defaultProps} />)
-    expect(screen.queryByText("Bar Icon")).not.toBeInTheDocument()
-    expect(screen.queryByText("Show percentage")).not.toBeInTheDocument()
+  it("shows the current tray reading and Windows tray hint", async () => {
+    render(<SettingsPage {...createProps()} />)
+    await openTab("Tray")
+
+    expect(screen.getByLabelText("Current tray reading: 70%")).toBeInTheDocument()
+    expect(screen.getByText("Tray tooltip")).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
+      )
+    ).toBeInTheDocument()
+  })
+})
+
+describe("SettingsPage System tab", () => {
+  it("updates the refresh interval", async () => {
+    const onAutoUpdateIntervalChange = vi.fn()
+    render(<SettingsPage {...createProps({ onAutoUpdateIntervalChange })} />)
+    await openTab("System")
+
+    const select = screen.getByLabelText("Refresh interval")
+    expect(select).toHaveValue("15")
+    expect(screen.getByText("Continues while the panel is closed.")).toBeInTheDocument()
+    expect(screen.getByRole("option", { name: "1 hour" })).toBeInTheDocument()
+    await userEvent.selectOptions(select, "30")
+    expect(onAutoUpdateIntervalChange).toHaveBeenCalledWith(30)
   })
 
-  it("toggles start on login checkbox", async () => {
+  it("renders the panel shortcut row", async () => {
+    render(<SettingsPage {...createProps()} />)
+    await openTab("System")
+
+    expect(screen.getByText("Panel shortcut")).toBeInTheDocument()
+    expect(
+      screen.getByText("Show panel from anywhere. Press Escape while recording to clear.")
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Click to set/i })).toBeInTheDocument()
+  })
+
+  it("toggles start with Windows", async () => {
     const onStartOnLoginChange = vi.fn()
-    render(
-      <SettingsPage
-        {...defaultProps}
-        onStartOnLoginChange={onStartOnLoginChange}
-      />
-    )
-    await userEvent.click(screen.getByText("Start on login"))
+    render(<SettingsPage {...createProps({ onStartOnLoginChange })} />)
+    await openTab("System")
+
+    expect(screen.getByText("Open QuackQuota in the notification area.")).toBeInTheDocument()
+    const checkbox = screen.getByRole("checkbox", { name: "Start with Windows" })
+    expect(checkbox).not.toBeChecked()
+    await userEvent.click(checkbox)
     expect(onStartOnLoginChange).toHaveBeenCalledWith(true)
+  })
+
+  it("saves keep window open and reflects the new state", async () => {
+    const { promise, resolve: resolveSave } = Promise.withResolvers<void>()
+    vi.mocked(saveKeepWindowOpen).mockReturnValue(promise)
+    render(<SettingsPage {...createProps()} />)
+    await openTab("System")
+
+    const button = screen.getByRole("button", { name: "Keep window open" })
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    expect(button).toHaveTextContent("Off")
+    await userEvent.click(button)
+    expect(button).toBeDisabled()
+    expect(saveKeepWindowOpen).toHaveBeenCalledWith(true)
+    resolveSave()
+    await waitFor(() => expect(useAppPreferencesStore.getState().keepWindowOpen).toBe(true))
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    expect(button).toHaveTextContent("On")
+    expect(button).toBeEnabled()
+  })
+
+  it("reports keep window open save failures", async () => {
+    vi.mocked(saveKeepWindowOpen).mockRejectedValue(new Error("storage error"))
+    render(<SettingsPage {...createProps()} />)
+    await openTab("System")
+
+    const button = screen.getByRole("button", { name: "Keep window open" })
+    await userEvent.click(button)
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not save keep-open setting."
+    )
+    expect(useAppPreferencesStore.getState().keepWindowOpen).toBe(false)
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    expect(button).toHaveTextContent("Off")
+  })
+
+  it("opens diagnostics and about from the System tab", async () => {
+    const onOpenDiagnostics = vi.fn()
+    const onShowAbout = vi.fn()
+    render(<SettingsPage {...createProps({ onOpenDiagnostics, onShowAbout })} />)
+    await openTab("System")
+
+    expect(screen.getByText("Log path and where to change the log level.")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "View" }))
+    expect(onOpenDiagnostics).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole("button", { name: "About QuackQuota" }))
+    expect(onShowAbout).toHaveBeenCalledTimes(1)
   })
 })

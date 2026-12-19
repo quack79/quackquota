@@ -40,6 +40,22 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 import { usePanel } from "@/hooks/app/use-panel"
 
+const displayPlugins = [
+  { meta: { id: "a" } },
+  { meta: { id: "b" } },
+] as never[]
+
+function renderPanel(overrides: Partial<Parameters<typeof usePanel>[0]> = {}) {
+  return renderHook((current) => usePanel(current), {
+    initialProps: {
+      activeView: "home",
+      setActiveView: vi.fn(),
+      displayPlugins: [],
+      ...overrides,
+    },
+  })
+}
+
 describe("usePanel", () => {
   beforeEach(() => {
     invokeMock.mockReset()
@@ -59,7 +75,7 @@ describe("usePanel", () => {
     })
   })
 
-  it("re-measures the height cap after moving to a smaller monitor", async () => {
+  it("re-measures the height cap after moving to a smaller monitor at 464px logical width", async () => {
     const setSizeMock = vi.fn().mockResolvedValue(undefined)
     const movedHandlers: Array<() => void> = []
     getCurrentWindowMock.mockReturnValue({
@@ -87,8 +103,6 @@ describe("usePanel", () => {
       const props = {
         activeView: "home" as const,
         setActiveView: vi.fn(),
-        showAbout: false,
-        setShowAbout: vi.fn(),
         displayPlugins: [],
       }
       const hook = renderHook((current) => usePanel(current), { initialProps: props })
@@ -99,7 +113,7 @@ describe("usePanel", () => {
       hook.rerender({ ...props, displayPlugins: [] })
 
       await waitFor(() => expect(setSizeMock).toHaveBeenCalled())
-      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ height: 640 })
+      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ width: 464, height: 640 })
 
       setSizeMock.mockClear()
       currentMonitorMock.mockResolvedValue({
@@ -111,7 +125,7 @@ describe("usePanel", () => {
       })
 
       await waitFor(() => expect(setSizeMock).toHaveBeenCalled())
-      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ height: 320 })
+      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ width: 464, height: 320 })
     } finally {
       if (originalScrollHeight) {
         Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight)
@@ -121,8 +135,8 @@ describe("usePanel", () => {
     }
   })
 
-  it("handles tray show-about event", async () => {
-    const setShowAbout = vi.fn()
+  it("navigates to about on the tray show-about event", async () => {
+    const setActiveView = vi.fn()
     const callbacks = new Map<string, (event: { payload: unknown }) => void>()
 
     listenMock.mockImplementation(async (event: string, callback: (event: { payload: unknown }) => void) => {
@@ -130,15 +144,7 @@ describe("usePanel", () => {
       return vi.fn()
     })
 
-    renderHook(() =>
-      usePanel({
-        activeView: "home",
-        setActiveView: vi.fn(),
-        showAbout: false,
-        setShowAbout,
-        displayPlugins: [],
-      })
-    )
+    renderPanel({ setActiveView })
 
     await waitFor(() => {
       expect(listenMock).toHaveBeenCalledTimes(2)
@@ -148,7 +154,7 @@ describe("usePanel", () => {
       callbacks.get("tray:show-about")?.({ payload: null })
     })
 
-    expect(setShowAbout).toHaveBeenCalledWith(true)
+    expect(setActiveView).toHaveBeenCalledWith("about")
   })
 
   it("cleans first listener if hook unmounts before setup resolves", async () => {
@@ -164,16 +170,7 @@ describe("usePanel", () => {
       )
       .mockResolvedValue(vi.fn())
 
-    const { unmount } = renderHook(() =>
-      usePanel({
-        activeView: "home",
-        setActiveView: vi.fn(),
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [],
-      })
-    )
-
+    const { unmount } = renderPanel()
     unmount()
     resolveNavigate?.(unlistenNavigate)
 
@@ -196,15 +193,7 @@ describe("usePanel", () => {
           })
       )
 
-    const { unmount } = renderHook(() =>
-      usePanel({
-        activeView: "home",
-        setActiveView: vi.fn(),
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [],
-      })
-    )
+    const { unmount } = renderPanel()
 
     await waitFor(() => {
       expect(listenMock).toHaveBeenCalledTimes(2)
@@ -218,33 +207,81 @@ describe("usePanel", () => {
     })
   })
 
+  it("returns to home on Escape from a provider view and hides the panel on Escape from home", async () => {
+    const requestAnimationFrameSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback: FrameRequestCallback) => {
+        callback(0)
+        return 0
+      })
+    const setActiveView = vi.fn()
+    const first = renderPanel({ activeView: "a", setActiveView, displayPlugins })
+    const container = document.createElement("div")
+    container.tabIndex = -1
+    document.body.appendChild(container)
+    act(() => {
+      first.result.current.containerRef.current = container
+    })
+
+    const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+    act(() => {
+      document.dispatchEvent(escapeEvent)
+    })
+
+    expect(escapeEvent.defaultPrevented).toBe(true)
+    expect(setActiveView).toHaveBeenCalledWith("home")
+    expect(container).toHaveFocus()
+    expect(invokeMock).not.toHaveBeenCalledWith("hide_panel")
+    first.unmount()
+
+    document.body.removeChild(container)
+    requestAnimationFrameSpy.mockRestore()
+    setActiveView.mockClear()
+
+    renderPanel({ activeView: "home", setActiveView, displayPlugins })
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+
+    expect(setActiveView).not.toHaveBeenCalled()
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("hide_panel"))
+  })
+
+  it("ignores Escape from editable targets", () => {
+    const setActiveView = vi.fn()
+    renderPanel({ activeView: "a", setActiveView, displayPlugins })
+
+    const input = document.createElement("input")
+    document.body.appendChild(input)
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    })
+
+    expect(setActiveView).not.toHaveBeenCalled()
+    expect(invokeMock).not.toHaveBeenCalledWith("hide_panel")
+    document.body.removeChild(input)
+  })
+
+  it("does not hide the panel on Escape outside Tauri", () => {
+    isTauriMock.mockReturnValue(false)
+    renderPanel({ activeView: "home" })
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+
+    expect(invokeMock).not.toHaveBeenCalledWith("hide_panel")
+  })
+
   it("switches views with Cmd+Arrow navigation", () => {
     const setActiveView = vi.fn()
 
-    const firstHook = renderHook(() =>
-      usePanel({
-        activeView: "home",
-        setActiveView,
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [
-          {
-            meta: { id: "a" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-          {
-            meta: { id: "b" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-        ],
-      })
-    )
+    const firstHook = renderPanel({
+      activeView: "home",
+      setActiveView,
+      displayPlugins: [{ meta: { id: "a" } }, { meta: { id: "b" } }] as never[],
+    })
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true }))
@@ -255,30 +292,11 @@ describe("usePanel", () => {
     firstHook.unmount()
     setActiveView.mockClear()
 
-    const secondHook = renderHook(() =>
-      usePanel({
-        activeView: "b",
-        setActiveView,
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [
-          {
-            meta: { id: "a" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-          {
-            meta: { id: "b" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-        ],
-      })
-    )
+    const secondHook = renderPanel({
+      activeView: "b",
+      setActiveView,
+      displayPlugins: [{ meta: { id: "a" } }, { meta: { id: "b" } }] as never[],
+    })
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true }))
@@ -290,23 +308,11 @@ describe("usePanel", () => {
 
   it("ignores Cmd+Arrow navigation from editable targets", () => {
     const setActiveView = vi.fn()
-    const { result } = renderHook(() =>
-      usePanel({
-        activeView: "a",
-        setActiveView,
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [
-          {
-            meta: { id: "a" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-        ],
-      })
-    )
+    const { result } = renderPanel({
+      activeView: "a",
+      setActiveView,
+      displayPlugins: [{ meta: { id: "a" } }] as never[],
+    })
 
     const textbox = document.createElement("div")
     textbox.setAttribute("role", "textbox")
@@ -329,48 +335,32 @@ describe("usePanel", () => {
     expect(result.current.containerRef.current).toBeNull()
   })
 
-  it("skips settings when navigating with Cmd+Arrow", () => {
-    const setActiveView = vi.fn()
+  it.each(["settings", "about", "changelog", "diagnostics", "connection", "missing"])(
+    "maps Cmd+Arrow from %s to home or the last provider",
+    (view) => {
+      const setActiveView = vi.fn()
 
-    renderHook(() =>
-      usePanel({
-        activeView: "settings",
+      renderPanel({
+        activeView: view,
         setActiveView,
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [
-          {
-            meta: { id: "a" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-          {
-            meta: { id: "b" },
-            data: null,
-            loading: false,
-            error: null,
-            lastManualRefreshAt: null,
-          } as any,
-        ],
+        displayPlugins: [{ meta: { id: "a" } }, { meta: { id: "b" } }] as never[],
       })
-    )
 
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true }))
-    })
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true }))
+      })
 
-    expect(setActiveView).toHaveBeenCalledWith("home")
+      expect(setActiveView).toHaveBeenCalledWith("home")
 
-    setActiveView.mockClear()
+      setActiveView.mockClear()
 
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true }))
-    })
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true }))
+      })
 
-    expect(setActiveView).toHaveBeenCalledWith("b")
-  })
+      expect(setActiveView).toHaveBeenCalledWith("b")
+    }
+  )
 
   it("focuses the panel container when the window regains focus", () => {
     const requestAnimationFrameSpy = vi
@@ -380,15 +370,7 @@ describe("usePanel", () => {
         return 0
       })
 
-    const { result } = renderHook(() =>
-      usePanel({
-        activeView: "home",
-        setActiveView: vi.fn(),
-        showAbout: false,
-        setShowAbout: vi.fn(),
-        displayPlugins: [],
-      })
-    )
+    const { result } = renderPanel()
 
     const container = document.createElement("div")
     container.tabIndex = -1

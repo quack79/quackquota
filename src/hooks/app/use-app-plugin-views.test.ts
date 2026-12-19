@@ -16,7 +16,7 @@ function createPluginMeta(id: string, name: string): PluginMeta {
 }
 
 describe("useAppPluginViews", () => {
-  it("derives display and nav plugins from settings order", () => {
+  it("derives display plugins from settings order", () => {
     const pluginSettings: PluginSettings = {
       order: ["codex", "cursor"],
       disabled: ["cursor"],
@@ -48,15 +48,28 @@ describe("useAppPluginViews", () => {
     expect(result.current.displayPlugins).toHaveLength(1)
     expect(result.current.displayPlugins[0]?.meta.id).toBe("codex")
     expect(result.current.displayPlugins[0]?.loading).toBe(true)
-    expect(result.current.navPlugins).toEqual([
-      {
-        id: "codex",
-        name: "Codex",
-        iconUrl: "/codex.svg",
-        brandColor: "#000000",
-      },
-    ])
+    expect(result.current.selectedPlugin).toBeNull()
   })
+
+  it.each(["settings", "about", "changelog", "diagnostics", "connection"])(
+    "treats %s as a non-plugin view",
+    (view) => {
+      const setActiveView = vi.fn()
+      const { result } = renderHook(() =>
+        useAppPluginViews({
+          activeView: view,
+          setActiveView,
+          pluginSettings: { order: ["codex"], disabled: [] },
+          pluginsMeta: [createPluginMeta("codex", "Codex")],
+          pluginStates: {},
+        })
+      )
+
+      expect(result.current.selectedPlugin).toBeNull()
+      expect(result.current.displayPlugins).toHaveLength(1)
+      expect(setActiveView).not.toHaveBeenCalled()
+    }
+  )
 
   it("falls back to home when active provider becomes disabled", async () => {
     const setActiveView = vi.fn()
@@ -78,6 +91,22 @@ describe("useAppPluginViews", () => {
     await waitFor(() => {
       expect(setActiveView).toHaveBeenCalledWith("home")
     })
+  })
+
+  it("leaves unknown provider ids alone so the page can show not found", () => {
+    const setActiveView = vi.fn()
+    const { result } = renderHook(() =>
+      useAppPluginViews({
+        activeView: "nope",
+        setActiveView,
+        pluginSettings: { order: ["codex"], disabled: [] },
+        pluginsMeta: [createPluginMeta("codex", "Codex")],
+        pluginStates: {},
+      })
+    )
+
+    expect(result.current.selectedPlugin).toBeNull()
+    expect(setActiveView).not.toHaveBeenCalled()
   })
 
   it("does not fall back while plugin settings are still loading", async () => {

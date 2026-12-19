@@ -2,9 +2,13 @@ import { useShallow } from "zustand/react/shallow"
 import { OverviewPage } from "@/pages/overview"
 import { ProviderDetailPage } from "@/pages/provider-detail"
 import { SettingsPage } from "@/pages/settings"
+import { AboutPage } from "@/pages/about"
+import { ChangelogPage } from "@/pages/changelog"
+import { DiagnosticsPage } from "@/pages/diagnostics"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon"
+import type { UpdateStatus } from "@/hooks/use-app-update"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import type {
@@ -22,12 +26,17 @@ type AppContentDerivedProps = {
   displayPlugins: DisplayPluginState[]
   settingsPlugins: SettingsPluginState[]
   selectedPlugin: DisplayPluginState | null
+  version: string
+  updateStatus: UpdateStatus
+  onCheckForUpdates: () => void
 }
 
 export type AppContentActionProps = {
   onRetryPlugin: (id: string, credentialsChanged?: boolean) => void
   onReorder: (orderedIds: string[]) => void
   onToggle: (id: string) => void
+  onSetEnabled: (enabledIds: string[]) => void
+  onOpenSettings: () => void
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void
   onThemeModeChange: (mode: ThemeMode) => void
   onDisplayModeChange: (mode: DisplayMode) => void
@@ -47,9 +56,14 @@ export function AppContent({
   displayPlugins,
   settingsPlugins,
   selectedPlugin,
+  version,
+  updateStatus,
+  onCheckForUpdates,
   onRetryPlugin,
   onReorder,
   onToggle,
+  onSetEnabled,
+  onOpenSettings,
   onAutoUpdateIntervalChange,
   onThemeModeChange,
   onDisplayModeChange,
@@ -62,9 +76,10 @@ export function AppContent({
   onGlobalShortcutChange,
   onStartOnLoginChange,
 }: AppContentProps) {
-  const { activeView } = useAppUiStore(
+  const { activeView, setActiveView } = useAppUiStore(
     useShallow((state) => ({
       activeView: state.activeView,
+      setActiveView: state.setActiveView,
     }))
   )
 
@@ -96,11 +111,14 @@ export function AppContent({
     return (
       <OverviewPage
         plugins={displayPlugins}
+        allPlugins={settingsPlugins}
+        onSetEnabled={onSetEnabled}
         onRetryPlugin={onRetryPlugin}
+        onSelectProvider={setActiveView}
+        onOpenSettings={onOpenSettings}
         displayMode={displayMode}
         resetTimerDisplayMode={resetTimerDisplayMode}
         timeFormatMode={timeFormatMode}
-        onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
       />
     )
   }
@@ -130,8 +148,34 @@ export function AppContent({
         onGlobalShortcutChange={onGlobalShortcutChange}
         startOnLogin={startOnLogin}
         onStartOnLoginChange={onStartOnLoginChange}
+        onShowAbout={() => setActiveView("about")}
+        onOpenDiagnostics={() => setActiveView("diagnostics")}
       />
     )
+  }
+
+  if (activeView === "about") {
+    return (
+      <AboutPage
+        version={version}
+        updateStatus={updateStatus}
+        onCheckForUpdates={onCheckForUpdates}
+        onShowChangelog={() => setActiveView("changelog")}
+      />
+    )
+  }
+
+  if (activeView === "changelog") {
+    return (
+      <ChangelogPage
+        version={version}
+        onShowAbout={() => setActiveView("about")}
+      />
+    )
+  }
+
+  if (activeView === "diagnostics") {
+    return <DiagnosticsPage />
   }
 
   const handleRetry = selectedPlugin
@@ -148,6 +192,8 @@ export function AppContent({
       resetTimerDisplayMode={resetTimerDisplayMode}
       timeFormatMode={timeFormatMode}
       onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
+      onBack={() => setActiveView("home")}
+      onOpenSettings={onOpenSettings}
     />
   )
 }

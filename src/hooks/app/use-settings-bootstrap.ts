@@ -14,6 +14,7 @@ import {
   DEFAULT_MENUBAR_ICON_STYLE,
   DEFAULT_MENUBAR_METRIC,
   DEFAULT_RESET_TIMER_DISPLAY_MODE,
+  DEFAULT_ROW_DENSITY,
   DEFAULT_START_ON_LOGIN,
   DEFAULT_THEME_MODE,
   DEFAULT_TIME_FORMAT_MODE,
@@ -27,6 +28,7 @@ import {
   migrateWindsurfToDevin,
   loadPluginSettings,
   loadResetTimerDisplayMode,
+  loadRowDensity,
   loadStartOnLogin,
   loadThemeMode,
   loadTimeFormatMode,
@@ -39,6 +41,7 @@ import {
   type MenubarMetric,
   type PluginSettings,
   type ResetTimerDisplayMode,
+  type RowDensity,
   type ThemeMode,
   type TimeFormatMode,
 } from "@/lib/settings"
@@ -49,6 +52,7 @@ type UseSettingsBootstrapArgs = {
   setAutoUpdateInterval: (value: AutoUpdateIntervalMinutes) => void
   setThemeMode: (value: ThemeMode) => void
   setDisplayMode: (value: DisplayMode) => void
+  setRowDensity: (value: RowDensity) => void
   setResetTimerDisplayMode: (value: ResetTimerDisplayMode) => void
   setTimeFormatMode: (value: TimeFormatMode) => void
   setGlobalShortcut: (value: GlobalShortcut) => void
@@ -67,6 +71,7 @@ export function useSettingsBootstrap({
   setAutoUpdateInterval,
   setThemeMode,
   setDisplayMode,
+  setRowDensity,
   setResetTimerDisplayMode,
   setTimeFormatMode,
   setGlobalShortcut,
@@ -128,6 +133,13 @@ export function useSettingsBootstrap({
           console.error("Failed to load display mode:", error)
         }
 
+        let storedRowDensity = DEFAULT_ROW_DENSITY
+        try {
+          storedRowDensity = await loadRowDensity()
+        } catch (error) {
+          console.error("Failed to load row density:", error)
+        }
+
         let storedResetTimerDisplayMode = DEFAULT_RESET_TIMER_DISPLAY_MODE
         try {
           storedResetTimerDisplayMode = await loadResetTimerDisplayMode()
@@ -186,6 +198,7 @@ export function useSettingsBootstrap({
           setAutoUpdateInterval(storedInterval)
           setThemeMode(storedThemeMode)
           setDisplayMode(storedDisplayMode)
+          setRowDensity(storedRowDensity)
           setResetTimerDisplayMode(storedResetTimerDisplayMode)
           setTimeFormatMode(storedTimeFormatMode)
           setGlobalShortcut(storedGlobalShortcut)
@@ -233,6 +246,7 @@ export function useSettingsBootstrap({
     setLoadingForPlugins,
     setMenubarIconStyle,
     setMenubarMetric,
+    setRowDensity,
     migrateWindsurfToDevin,
     migrateLegacyTraySettings,
     setPluginSettings,

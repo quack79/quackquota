@@ -15,6 +15,7 @@ export type AutoUpdateIntervalMinutes = 5 | 15 | 30 | 60;
 export type ThemeMode = "system" | "light" | "dark";
 
 export type DisplayMode = "used" | "left";
+export type RowDensity = "comfortable" | "compact";
 export type BalanceCurrency = "USD" | "GBP";
 
 export type ResetTimerDisplayMode = "relative" | "absolute";
@@ -32,6 +33,7 @@ const PLUGIN_SETTINGS_KEY = "plugins";
 const AUTO_UPDATE_SETTINGS_KEY = "autoUpdateInterval";
 const THEME_MODE_KEY = "themeMode";
 const DISPLAY_MODE_KEY = "displayMode";
+const ROW_DENSITY_KEY = "rowDensity";
 const RESET_TIMER_DISPLAY_MODE_KEY = "resetTimerDisplayMode";
 const TIME_FORMAT_MODE_KEY = "timeFormatMode";
 const MENUBAR_ICON_STYLE_KEY = "menubarIconStyle";
@@ -48,6 +50,7 @@ export const RETIREMENT_NOTICE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_AUTO_UPDATE_INTERVAL: AutoUpdateIntervalMinutes = 15;
 export const DEFAULT_THEME_MODE: ThemeMode = "system";
 export const DEFAULT_DISPLAY_MODE: DisplayMode = "left";
+export const DEFAULT_ROW_DENSITY: RowDensity = "comfortable";
 export const DEFAULT_RESET_TIMER_DISPLAY_MODE: ResetTimerDisplayMode = "relative";
 export const DEFAULT_TIME_FORMAT_MODE: TimeFormatMode = "auto";
 export const DEFAULT_MENUBAR_ICON_STYLE: MenubarIconStyle = "provider";
@@ -58,6 +61,7 @@ export const DEFAULT_START_ON_LOGIN = false;
 const AUTO_UPDATE_INTERVALS: AutoUpdateIntervalMinutes[] = [5, 15, 30, 60];
 const THEME_MODES: ThemeMode[] = ["system", "light", "dark"];
 const DISPLAY_MODES: DisplayMode[] = ["used", "left"];
+const ROW_DENSITIES: RowDensity[] = ["comfortable", "compact"];
 const RESET_TIMER_DISPLAY_MODES: ResetTimerDisplayMode[] = ["relative", "absolute"];
 const TIME_FORMAT_MODES: TimeFormatMode[] = ["auto", "12h", "24h"];
 const MENUBAR_ICON_STYLES: MenubarIconStyle[] = ["provider", "donut", "bars"];
@@ -87,8 +91,13 @@ export const THEME_OPTIONS: { value: ThemeMode; label: string }[] =
   }));
 
 export const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
-  { value: "left", label: "Left" },
+  { value: "left", label: "Remaining" },
   { value: "used", label: "Used" },
+];
+
+export const ROW_DENSITY_OPTIONS: { value: RowDensity; label: string }[] = [
+  { value: "comfortable", label: "Comfortable" },
+  { value: "compact", label: "Compact" },
 ];
 
 export const RESET_TIMER_DISPLAY_OPTIONS: { value: ResetTimerDisplayMode; label: string }[] = [
@@ -271,6 +280,21 @@ export async function loadDisplayMode(): Promise<DisplayMode> {
 
 export async function saveDisplayMode(mode: DisplayMode): Promise<void> {
   await store.set(DISPLAY_MODE_KEY, mode);
+  await store.save();
+}
+
+function isRowDensity(value: unknown): value is RowDensity {
+  return typeof value === "string" && ROW_DENSITIES.includes(value as RowDensity);
+}
+
+export async function loadRowDensity(): Promise<RowDensity> {
+  const stored = await store.get<unknown>(ROW_DENSITY_KEY);
+  if (isRowDensity(stored)) return stored;
+  return DEFAULT_ROW_DENSITY;
+}
+
+export async function saveRowDensity(value: RowDensity): Promise<void> {
+  await store.set(ROW_DENSITY_KEY, value);
   await store.save();
 }
 

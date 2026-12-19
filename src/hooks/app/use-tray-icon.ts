@@ -201,7 +201,7 @@ export function useTrayIcon({
       const sizePx = getTrayIconSizePx(window.devicePixelRatio)
       const nextActiveView = activeViewRef.current
       const activeProviderId =
-        nextActiveView !== "home" && nextActiveView !== "settings" ? nextActiveView : null
+        enabledPluginIds.includes(nextActiveView) ? nextActiveView : null
 
       let trayProviderId: string | null = null
       if (activeProviderId && enabledPluginIds.includes(activeProviderId)) {

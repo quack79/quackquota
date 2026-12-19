@@ -1,192 +1,173 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
-import { PanelFooter } from "@/components/panel-footer"
+import { PanelFooter, type PanelFooterProps } from "@/components/panel-footer"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 
-vi.mock("@tauri-apps/plugin-opener", () => ({
-  openUrl: vi.fn(() => Promise.resolve()),
-}))
-
 const idle: UpdateStatus = { status: "idle" }
-const noop = () => {}
-const footerProps = { showAbout: false, onShowAbout: noop, onCloseAbout: noop, onUpdateCheck: noop }
+
+function renderFooter(overrides: Partial<PanelFooterProps> = {}) {
+  const props: PanelFooterProps = {
+    enabledCount: 2,
+    refreshing: false,
+    lastCheckedAt: null,
+    hasErrors: false,
+    autoUpdateNextAt: null,
+    updateStatus: idle,
+    onUpdateInstall: vi.fn(),
+    onUpdateCheck: vi.fn(),
+    onRefreshAll: vi.fn(),
+    onShowAbout: vi.fn(),
+    ...overrides,
+  }
+  render(<PanelFooter {...props} />)
+  return props
+}
 
 describe("PanelFooter", () => {
-  it("shows countdown in minutes when >= 60 seconds", () => {
-    const futureTime = Date.now() + 5 * 60 * 1000 // 5 minutes from now
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={futureTime}
-        updateStatus={idle}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Next update in 5m")).toBeTruthy()
+  it("shows No providers connected and hides Refresh when no providers are enabled", () => {
+    renderFooter({ enabledCount: 0, autoUpdateNextAt: Date.now() + 60_000 })
+    expect(screen.getByText("No providers connected")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Refresh usage" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "About QuackQuota" })).toBeInTheDocument()
   })
 
-  it("shows countdown in seconds when < 60 seconds", () => {
-    const futureTime = Date.now() + 30 * 1000 // 30 seconds from now
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={futureTime}
-        updateStatus={idle}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Next update in 30s")).toBeTruthy()
+  it("shows refreshing status and disables Refresh while refreshing", async () => {
+    const props = renderFooter({ refreshing: true, lastCheckedAt: Date.now() })
+    expect(screen.getByText("Refreshing usage…")).toBeInTheDocument()
+    const refresh = screen.getByRole("button", { name: "Refresh usage" })
+    expect(refresh).toBeDisabled()
+    await userEvent.click(refresh)
+    expect(props.onRefreshAll).not.toHaveBeenCalled()
   })
 
-  it("triggers refresh when clicking countdown label", async () => {
-    const futureTime = Date.now() + 5 * 60 * 1000 // 5 minutes from now
-    const onRefreshAll = vi.fn()
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={futureTime}
-        updateStatus={idle}
-        onUpdateInstall={noop}
-        onRefreshAll={onRefreshAll}
-        {...footerProps}
-      />
-    )
-    const button = screen.getByRole("button", { name: /Next update in/i })
-    await userEvent.click(button)
-    expect(onRefreshAll).toHaveBeenCalledTimes(1)
+  it("shows countdown in minutes when 60 seconds or more remain", () => {
+    renderFooter({
+      lastCheckedAt: Date.now() - 1000,
+      autoUpdateNextAt: Date.now() + 5 * 60 * 1000,
+    })
+    expect(screen.getByText(/^Checked .+ · Next in 5m$/)).toBeInTheDocument()
   })
 
-  it("shows Paused when autoUpdateNextAt is null", () => {
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={idle}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Paused")).toBeTruthy()
+  it("shows countdown in seconds when under 60 seconds remain", () => {
+    renderFooter({
+      lastCheckedAt: Date.now() - 1000,
+      autoUpdateNextAt: Date.now() + 5 * 1000,
+    })
+    expect(screen.getByText(/^Checked .+ · Next in 5s$/)).toBeInTheDocument()
   })
 
-  it("shows downloading state", () => {
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "downloading", progress: 42 }}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Downloading update 42%")).toBeTruthy()
+  it("shows Paused when automatic updates are off", () => {
+    renderFooter({ lastCheckedAt: Date.now(), autoUpdateNextAt: null })
+    expect(screen.getByText(/^Checked .+ · Paused$/)).toBeInTheDocument()
   })
 
-  it("shows downloading state without percentage when progress is unknown", () => {
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "downloading", progress: -1 }}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Downloading update...")).toBeTruthy()
+  it("shows Last attempt without countdown when there are errors", () => {
+    renderFooter({
+      lastCheckedAt: Date.now(),
+      hasErrors: true,
+      autoUpdateNextAt: Date.now() + 5 * 60 * 1000,
+    })
+    const status = screen.getByText(/^Last attempt /)
+    expect(status).toBeInTheDocument()
+    expect(status.textContent).not.toContain("Next in")
+    expect(status.textContent).not.toContain("Paused")
   })
 
-  it("shows restart button when ready", async () => {
-    const onInstall = vi.fn()
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "ready" }}
-        onUpdateInstall={onInstall}
-        {...footerProps}
-      />
-    )
-    const button = screen.getByText("Restart to update")
-    expect(button).toBeTruthy()
-    await userEvent.click(button)
-    expect(onInstall).toHaveBeenCalledTimes(1)
+  it("shows Waiting for usage when nothing has been checked yet", () => {
+    renderFooter({ lastCheckedAt: null, hasErrors: false })
+    expect(screen.getByText("Waiting for usage…")).toBeInTheDocument()
   })
 
-  it("shows retryable updates soon state for update check failures", async () => {
-    const onUpdateCheck = vi.fn()
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "error", message: "Update check failed" }}
-        onUpdateInstall={noop}
-        showAbout={false}
-        onShowAbout={noop}
-        onCloseAbout={noop}
-        onUpdateCheck={onUpdateCheck}
-      />
-    )
-
-    const retryButton = screen.getByRole("button", { name: "Updates soon" })
-    expect(retryButton).toBeTruthy()
-    await userEvent.click(retryButton)
-    expect(onUpdateCheck).toHaveBeenCalledTimes(1)
+  it("shows Update failed when nothing has been checked and there are errors", () => {
+    renderFooter({ lastCheckedAt: null, hasErrors: true })
+    expect(screen.getByText("Update failed")).toBeInTheDocument()
   })
 
-  it("shows error state for non-check failures", () => {
-    const { container } = render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "error", message: "Download failed" }}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(container.textContent).toContain("Update failed")
-    expect(screen.queryByRole("button", { name: "Updates soon" })).toBeNull()
+  it("calls onRefreshAll when Refresh is clicked", async () => {
+    const props = renderFooter()
+    await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }))
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("calls onShowAbout when About is clicked", async () => {
+    const props = renderFooter()
+    await userEvent.click(screen.getByRole("button", { name: "About QuackQuota" }))
+    expect(props.onShowAbout).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders no update bar for idle, checking, or up-to-date states", () => {
+    for (const updateStatus of [
+      idle,
+      { status: "checking" },
+      { status: "up-to-date" },
+    ] as UpdateStatus[]) {
+      const { unmount } = render(
+        <PanelFooter
+          enabledCount={1}
+          refreshing={false}
+          lastCheckedAt={null}
+          hasErrors={false}
+          autoUpdateNextAt={null}
+          updateStatus={updateStatus}
+          onUpdateInstall={vi.fn()}
+          onUpdateCheck={vi.fn()}
+          onShowAbout={vi.fn()}
+        />,
+      )
+      expect(screen.queryByText(/update/i, { selector: "div[role='status'] span" })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it("shows update ready bar with Restart to update button", async () => {
+    const props = renderFooter({ updateStatus: { status: "ready" } })
+    expect(screen.getByText("Update ready")).toBeInTheDocument()
+    const restart = screen.getByRole("button", { name: "Restart to update" })
+    await userEvent.click(restart)
+    expect(props.onUpdateInstall).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows download progress when known", () => {
+    renderFooter({ updateStatus: { status: "downloading", progress: 42 } })
+    expect(screen.getByText("Downloading update 42%")).toBeInTheDocument()
+  })
+
+  it("shows indeterminate download text when progress is unknown", () => {
+    renderFooter({ updateStatus: { status: "downloading", progress: -1 } })
+    expect(screen.getByText("Downloading update…")).toBeInTheDocument()
   })
 
   it("shows installing state", () => {
-    render(
-      <PanelFooter
-        version="0.0.0"
-        autoUpdateNextAt={null}
-        updateStatus={{ status: "installing" }}
-        onUpdateInstall={noop}
-        {...footerProps}
-      />
-    )
-    expect(screen.getByText("Installing...")).toBeTruthy()
+    renderFooter({ updateStatus: { status: "installing" } })
+    expect(screen.getByText("Installing update…")).toBeInTheDocument()
   })
 
-  it("opens About dialog when clicking version in idle state", async () => {
-    function Harness() {
-      const [showAbout, setShowAbout] = useState(false)
-      return (
-        <PanelFooter
-          version="0.0.0"
-          autoUpdateNextAt={null}
-          updateStatus={idle}
-          onUpdateInstall={noop}
-          showAbout={showAbout}
-          onShowAbout={() => setShowAbout(true)}
-          onCloseAbout={() => setShowAbout(false)}
-          onUpdateCheck={noop}
-        />
-      )
-    }
+  it("shows retryable update check failure with Check again", async () => {
+    const props = renderFooter({
+      updateStatus: { status: "error", message: "Update check failed" },
+    })
+    expect(screen.getByText("Update check failed")).toBeInTheDocument()
+    const retry = screen.getByRole("button", { name: "Check again" })
+    await userEvent.click(retry)
+    expect(props.onUpdateCheck).toHaveBeenCalledTimes(1)
+  })
 
-    render(<Harness />)
-    await userEvent.click(screen.getByRole("button", { name: /QuackQuota/ }))
-    expect(screen.getByText("Open source on")).toBeInTheDocument()
+  it("shows generic update failure for other errors with Check again", async () => {
+    const props = renderFooter({
+      updateStatus: { status: "error", message: "Download interrupted" },
+    })
+    expect(screen.getByText("Update failed")).toBeInTheDocument()
+    expect(screen.queryByText("Download interrupted")).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }))
+    expect(props.onUpdateCheck).toHaveBeenCalledTimes(1)
+  })
 
-    // Close via Escape to exercise AboutDialog onClose path.
-    await userEvent.keyboard("{Escape}")
-    expect(screen.queryByText("Open source on")).not.toBeInTheDocument()
+  it("exposes status regions for footer and active update bar", () => {
+    renderFooter({ updateStatus: { status: "ready" } })
+    const statuses = screen.getAllByRole("status")
+    expect(statuses.length).toBe(2)
+    expect(statuses.some((node) => node.textContent?.includes("Update ready"))).toBe(true)
+    expect(statuses.some((node) => node.textContent?.includes("Waiting for usage"))).toBe(true)
   })
 })

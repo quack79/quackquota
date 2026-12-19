@@ -1,15 +1,21 @@
-import { ProviderCard } from "@/components/provider-card"
-import { ProviderApiKey } from "@/components/provider-api-key"
-import type { PluginDisplayState } from "@/lib/plugin-types"
-import type { DisplayMode, ResetTimerDisplayMode, TimeFormatMode } from "@/lib/settings"
+import { ProviderDetailContent } from "@/components/quota/provider-detail-content"
+import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
+import { useNowTicker } from "@/hooks/use-now-ticker"
+import type {
+  DisplayMode,
+  ResetTimerDisplayMode,
+  TimeFormatMode,
+} from "@/lib/settings"
 
-interface ProviderDetailPageProps {
-  plugin: PluginDisplayState | null
+export interface ProviderDetailPageProps {
+  plugin: DisplayPluginState | null
   onRetry?: (credentialsChanged?: boolean) => void
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode?: TimeFormatMode
   onResetTimerDisplayModeToggle?: () => void
+  onBack?: () => void
+  onOpenSettings?: () => void
 }
 
 export function ProviderDetailPage({
@@ -19,43 +25,33 @@ export function ProviderDetailPage({
   resetTimerDisplayMode,
   timeFormatMode = "auto",
   onResetTimerDisplayModeToggle,
+  onBack,
+  onOpenSettings,
 }: ProviderDetailPageProps) {
+  const now = useNowTicker({
+    intervalMs: 30_000,
+    resetKey: plugin?.data,
+  })
+
   if (!plugin) {
     return (
-      <div className="text-center text-muted-foreground py-8">
+      <div className="py-8 text-center text-muted-foreground">
         Provider not found
       </div>
     )
   }
 
   return (
-    <>
-      <ProviderCard
-        name={plugin.meta.name}
-        plan={plugin.data?.plan}
-        links={plugin.meta.links}
-        showSeparator={false}
-        loading={plugin.loading}
-        error={plugin.error}
-        lines={plugin.data?.lines ?? []}
-        skeletonLines={plugin.meta.lines}
-        lastManualRefreshAt={plugin.lastManualRefreshAt}
-        lastUpdatedAt={plugin.lastUpdatedAt}
-        onRetry={onRetry}
-        scopeFilter="all"
-        displayMode={displayMode}
-        resetTimerDisplayMode={resetTimerDisplayMode}
-        timeFormatMode={timeFormatMode}
-        onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
-      />
-      {(plugin.meta.id === "openrouter" || plugin.meta.id === "cheaperinference") && (
-        <ProviderApiKey
-          key={plugin.meta.id}
-          providerId={plugin.meta.id}
-          disabled={plugin.loading}
-          onChanged={() => onRetry?.(true)}
-        />
-      )}
-    </>
+    <ProviderDetailContent
+      plugin={plugin}
+      now={now}
+      onRetry={onRetry}
+      onBack={onBack}
+      onOpenSettings={onOpenSettings}
+      displayMode={displayMode}
+      resetTimerDisplayMode={resetTimerDisplayMode}
+      timeFormatMode={timeFormatMode}
+      onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
+    />
   )
 }

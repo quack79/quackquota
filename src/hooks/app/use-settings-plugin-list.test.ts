@@ -33,8 +33,8 @@ describe("useSettingsPluginList", () => {
     )
 
     expect(result.current).toEqual([
-      { id: "codex", name: "Codex", enabled: true },
-      { id: "cursor", name: "Cursor", enabled: false },
+      { id: "codex", name: "Codex", enabled: true, iconUrl: "/codex.svg", brandColor: "#000000" },
+      { id: "cursor", name: "Cursor", enabled: false, iconUrl: "/cursor.svg", brandColor: "#000000" },
     ])
   })
 
