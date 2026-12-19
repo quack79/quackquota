@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
 import { saveKeepWindowOpen } from "@/lib/settings"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { WindowControls } from "./window-controls"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))

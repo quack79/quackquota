@@ -60,6 +60,7 @@ export type AppContentActionProps = {
   onMenubarMetricChange: (value: MenubarMetric) => void
   traySettingsPreview: TraySettingsPreview
   onGlobalShortcutChange: (value: GlobalShortcut) => void
+  startOnLoginError?: string | null
   onStartOnLoginChange: (value: boolean) => void
 }
 
@@ -93,6 +94,7 @@ export function AppContent({
   onMenubarMetricChange,
   traySettingsPreview,
   onGlobalShortcutChange,
+  startOnLoginError,
   onStartOnLoginChange,
 }: AppContentProps) {
   const { activeView, setActiveView } = useAppUiStore(
@@ -172,6 +174,7 @@ export function AppContent({
         globalShortcut={globalShortcut}
         onGlobalShortcutChange={onGlobalShortcutChange}
         startOnLogin={startOnLogin}
+        startOnLoginError={startOnLoginError}
         onStartOnLoginChange={onStartOnLoginChange}
         onShowAbout={() => setActiveView("about")}
         onOpenDiagnostics={() => setActiveView("diagnostics")}

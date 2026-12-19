@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { Minus, Pin } from "lucide-react"
-import { isWindows } from "@/lib/platform"
+import { isMac } from "@/lib/platform"
 import { saveKeepWindowOpen } from "@/lib/settings"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { cn } from "@/lib/utils"
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 const headerIconClass =
   "inline-grid h-8 w-8 place-items-center rounded-[7px] p-0 text-qq-header-ink transition-colors hover:bg-[#e5ffed24] disabled:cursor-default disabled:opacity-55 aria-pressed:bg-[#e5ffed24]"
 
-const MINIMISE_TARGET = isWindows ? "tray" : "menu bar"
+const MINIMISE_TARGET = isMac ? "menu bar" : "tray"
 
 export function WindowControls() {
   const keepOpen = useAppPreferencesStore((state) => state.keepWindowOpen)

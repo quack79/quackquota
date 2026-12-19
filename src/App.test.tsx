@@ -156,6 +156,8 @@ vi.mock("@/lib/settings", async () => {
   }
 })
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { App } from "@/App"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
@@ -877,6 +879,7 @@ describe("App", () => {
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith("Failed to update start on login:", expect.any(Error))
     )
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update Start at login.")
     errorSpy.mockRestore()
   })
 
@@ -1737,6 +1740,21 @@ describe("App", () => {
     await waitFor(() => expect(state.traySetIconMock).toHaveBeenCalledWith({}))
     expect(state.traySetIconAsTemplateMock).toHaveBeenCalledWith(true)
     expect(state.traySetTitleMock).toHaveBeenCalledWith("--%")
+  })
+
+  it("restores the idle menu-bar icon from the bundled template resource", async () => {
+    state.resolveResourceMock.mockImplementation(async (name: string) => `/resource/${name}`)
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: ["a", "b"] })
+
+    render(<App />)
+
+    await waitFor(() =>
+      expect(state.traySetIconMock).toHaveBeenCalledWith(
+        "/resource/icons/tray-icon-template.png"
+      )
+    )
+    expect(state.traySetIconAsTemplateMock).toHaveBeenCalledWith(true)
+    expect(state.renderTrayTemplateIconMock).not.toHaveBeenCalled()
   })
 
   it("clears pending tray timer on unmount", async () => {

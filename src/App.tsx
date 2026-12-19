@@ -62,6 +62,7 @@ function App() {
     setResetTimerDisplayMode,
     setTimeFormatMode,
     setGlobalShortcut,
+    startOnLogin,
     setStartOnLogin,
   } = useAppPreferencesStore(
     useShallow((state) => ({
@@ -80,6 +81,7 @@ function App() {
       setResetTimerDisplayMode: state.setResetTimerDisplayMode,
       setTimeFormatMode: state.setTimeFormatMode,
       setGlobalShortcut: state.setGlobalShortcut,
+      startOnLogin: state.startOnLogin,
       setStartOnLogin: state.setStartOnLogin,
     }))
   )
@@ -166,8 +168,10 @@ function App() {
     handleAutoUpdateIntervalChange,
     handleGlobalShortcutChange,
     handleStartOnLoginChange,
+    startOnLoginError,
   } = useSettingsSystemActions({
     pluginSettings,
+    startOnLogin,
     setAutoUpdateInterval,
     setAutoUpdateNextAt,
     setGlobalShortcut,
@@ -239,6 +243,7 @@ function App() {
         onMenubarMetricChange: handleMenubarMetricChange,
         traySettingsPreview,
         onGlobalShortcutChange: handleGlobalShortcutChange,
+        startOnLoginError,
         onStartOnLoginChange: handleStartOnLoginChange,
       }}
     />

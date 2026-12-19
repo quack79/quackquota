@@ -35,7 +35,7 @@ import {
   type ThemeMode,
   type TimeFormatMode,
 } from "@/lib/settings";
-import { isWindows } from "@/lib/platform";
+import { isMac } from "@/lib/platform";
 import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon";
 import { cn } from "@/lib/utils";
 
@@ -265,6 +265,7 @@ interface SettingsPageProps {
   globalShortcut: GlobalShortcut;
   onGlobalShortcutChange: (value: GlobalShortcut) => void;
   startOnLogin: boolean;
+  startOnLoginError?: string | null;
   onStartOnLoginChange: (value: boolean) => void;
   onShowAbout: () => void;
   onOpenDiagnostics: () => void;
@@ -298,6 +299,7 @@ export function SettingsPage({
   globalShortcut,
   onGlobalShortcutChange,
   startOnLogin,
+  startOnLoginError,
   onStartOnLoginChange,
   onShowAbout,
   onOpenDiagnostics,
@@ -330,7 +332,7 @@ export function SettingsPage({
             className={cn("text-[12px]", tab === item && "bg-qq-lift text-qq-ink")}
             onClick={() => setTab(item)}
           >
-            {item === "Tray" && !isWindows ? "Menu bar" : item}
+            {item === "Tray" && isMac ? "Menu bar" : item}
           </QqButton>
         ))}
       </nav>
@@ -340,7 +342,7 @@ export function SettingsPage({
           <>
             <SettingRow
               label="Theme"
-              hint={isWindows ? "Follow Windows or choose a theme." : "Follow macOS or choose a theme."}
+              hint={isMac ? "Follow macOS or choose a theme." : "Follow Windows or choose a theme."}
               htmlFor="setting-theme"
             >
               <QqSelect
@@ -498,7 +500,7 @@ export function SettingsPage({
 
         {tab === "Tray" && (
           <>
-            {!isWindows && (
+            {isMac && (
               <SettingRow label="Menu bar icon" hint="What shows in the menu bar">
                 <div
                   role="radiogroup"
@@ -533,7 +535,7 @@ export function SettingsPage({
             )}
 
             <SettingRow
-              label={isWindows ? "Tray metric" : "Menu bar metric"}
+              label={isMac ? "Menu bar metric" : "Tray metric"}
               hint="Prefer weekly when a provider reports it."
               htmlFor="setting-tray-metric"
             >
@@ -552,16 +554,16 @@ export function SettingsPage({
             </SettingRow>
 
             <SettingRow
-              label={isWindows ? "Tray tooltip" : "Menu bar tooltip"}
+              label={isMac ? "Menu bar tooltip" : "Tray tooltip"}
               hint={
-                isWindows
-                  ? "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
-                  : "Hover the menu bar icon to see enabled provider readings."
+                isMac
+                  ? "Hover the menu bar icon to see enabled provider readings."
+                  : "On Windows the tray icon stays the QuackQuota mark; hover shows enabled provider readings."
               }
             >
               <span
                 className="inline-flex items-center gap-1.5 text-[13px] font-semibold tabular-nums"
-                aria-label={`Current ${isWindows ? "tray" : "menu bar"} reading: ${traySettingsPreview.providerPercentText}`}
+                aria-label={`Current ${isMac ? "menu bar" : "tray"} reading: ${traySettingsPreview.providerPercentText}`}
               >
                 <BrandMark size={16} alt="" />
                 {traySettingsPreview.providerPercentText}
@@ -599,11 +601,11 @@ export function SettingsPage({
             />
 
             <SettingRow
-              label={isWindows ? "Start with Windows" : "Start at login"}
+              label={isMac ? "Start at login" : "Start with Windows"}
               hint={
-                isWindows
-                  ? "Open QuackQuota in the notification area."
-                  : "Open QuackQuota in the menu bar at login."
+                isMac
+                  ? "Open QuackQuota in the menu bar at login."
+                  : "Open QuackQuota in the notification area."
               }
               htmlFor="setting-start-on-login"
             >
@@ -614,6 +616,11 @@ export function SettingsPage({
                 onChange={(event) => onStartOnLoginChange(event.target.checked)}
               />
             </SettingRow>
+            {startOnLoginError ? (
+              <p role="alert" className="py-1 text-[11px] text-qq-critical">
+                {startOnLoginError}
+              </p>
+            ) : null}
 
             <KeepWindowOpenSetting />
 

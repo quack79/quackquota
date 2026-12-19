@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
 import { SettingRow } from "@/components/settings/setting-row"
-import { isWindows } from "@/lib/platform"
+import { isMac, isWindows } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 import type { GlobalShortcut } from "@/lib/settings"
 
 // The primary modifier and Alt are named differently per platform: on Windows
 // CommandOrControl is Ctrl (not Cmd) and Alt is "Alt" (not the macOS "Opt").
-const PRIMARY_MOD = isWindows ? "Ctrl" : "Cmd"
-const ALT_MOD = isWindows ? "Alt" : "Opt"
+const PRIMARY_MOD = isMac ? "Cmd" : "Ctrl"
+const ALT_MOD = isMac ? "Opt" : "Alt"
 
 // Convert internal shortcut format to display format, e.g.
 // "CommandOrControl+Shift+U" -> "Ctrl + Shift + U" on Windows, "Cmd + Shift + U" on macOS.
@@ -248,9 +248,11 @@ export function GlobalShortcutSection({
 
   const hasShortcut = globalShortcut !== null
 
-  const hint = isWindows
-    ? "System-wide hotkey on Windows. Press Escape while recording to clear."
-    : "Show panel from anywhere. Press Escape while recording to clear."
+  const hint = isMac
+    ? "Show panel from anywhere. Press Escape while recording to clear."
+    : isWindows
+      ? "System-wide hotkey on Windows. Press Escape while recording to clear."
+      : "System-wide hotkey. Press Escape while recording to clear."
 
   return (
     <SettingRow label="Panel shortcut" hint={hint}>

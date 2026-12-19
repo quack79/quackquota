@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
   disable as disableAutostart,
@@ -85,17 +85,26 @@ export function useSettingsBootstrap({
   startBatch,
   hydrateFromCache,
 }: UseSettingsBootstrapArgs) {
-  const applyStartOnLogin = useCallback(async (value: boolean) => {
-    if (!isTauri()) return
-    const currentlyEnabled = await isAutostartEnabled()
-    if (currentlyEnabled === value) return
+  const autostartQueueRef = useRef<Promise<void>>(Promise.resolve())
 
-    if (value) {
-      await enableAutostart()
-      return
+  // Serialize login-item changes: check-then-apply must not overlap, or a
+  // quick On -> Off can read stale state and leave the login item behind.
+  const applyStartOnLogin = useCallback((value: boolean) => {
+    if (!isTauri()) return Promise.resolve()
+    const run = async () => {
+      const currentlyEnabled = await isAutostartEnabled()
+      if (currentlyEnabled === value) return
+
+      if (value) {
+        await enableAutostart()
+        return
+      }
+
+      await disableAutostart()
     }
-
-    await disableAutostart()
+    const task = autostartQueueRef.current.then(run)
+    autostartQueueRef.current = task.catch(() => {})
+    return task
   }, [])
 
   useEffect(() => {
@@ -174,16 +183,20 @@ export function useSettingsBootstrap({
         }
 
         let storedStartOnLogin = DEFAULT_START_ON_LOGIN
+        let startOnLoginLoaded = true
         try {
           storedStartOnLogin = await loadStartOnLogin()
         } catch (error) {
+          startOnLoginLoaded = false
           console.error("Failed to load start on login:", error)
         }
 
-        try {
-          await applyStartOnLogin(storedStartOnLogin)
-        } catch (error) {
-          console.error("Failed to apply start on login setting:", error)
+        if (startOnLoginLoaded) {
+          try {
+            await applyStartOnLogin(storedStartOnLogin)
+          } catch (error) {
+            console.error("Failed to apply start on login setting:", error)
+          }
         }
         try {
           await migrateLegacyTraySettings()

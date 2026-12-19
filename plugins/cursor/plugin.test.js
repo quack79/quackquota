@@ -1876,4 +1876,87 @@ describe("cursor plugin", () => {
     expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-access-token")
     expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-refresh-token")
   })
+
+  it("selects a later sqlite db with usable auth over a metadata-only first db", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "unknown"
+    const firstDb = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+    const secondDb = "~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"
+    const accessToken = makeJwt({ exp: 9999999999, sub: "google-oauth2|user_abc123" })
+
+    ctx.host.sqlite.query.mockImplementation((db, sql) => {
+      const query = String(sql)
+      if (db === firstDb) {
+        if (query.includes("cursorAuth/stripeMembershipType")) return JSON.stringify([{ value: "free" }])
+        return JSON.stringify([])
+      }
+      if (db === secondDb) {
+        if (query.includes("cursorAuth/accessToken")) return JSON.stringify([{ value: accessToken }])
+        if (query.includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
+      }
+      return JSON.stringify([])
+    })
+    ctx.host.keychain.readGenericPassword.mockReturnValue(null)
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("GetCurrentPeriodUsage")) {
+        expect(opts.headers.Authorization).toBe("Bearer " + accessToken)
+      }
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          enabled: true,
+          planUsage: { totalSpend: 1200, limit: 2400 },
+        }),
+      }
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
+    expect(ctx.host.http.request).toHaveBeenCalled()
+  })
+
+  it("persists a refreshed sqlite token to the selected later db path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "unknown"
+    const firstDb = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+    const secondDb = "~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"
+    const expiredToken = makeJwt({ exp: 1, sub: "google-oauth2|user_abc123" })
+    const newToken = makeJwt({ exp: 9999999999, sub: "google-oauth2|user_abc123" })
+
+    ctx.host.sqlite.query.mockImplementation((db, sql) => {
+      const query = String(sql)
+      if (db === firstDb) {
+        if (query.includes("cursorAuth/stripeMembershipType")) return JSON.stringify([{ value: "free" }])
+        return JSON.stringify([])
+      }
+      if (db === secondDb) {
+        if (query.includes("cursorAuth/accessToken")) return JSON.stringify([{ value: expiredToken }])
+        if (query.includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
+      }
+      return JSON.stringify([])
+    })
+    ctx.host.keychain.readGenericPassword.mockReturnValue(null)
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("/oauth/token")) {
+        return { status: 200, bodyText: JSON.stringify({ access_token: newToken }) }
+      }
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          enabled: true,
+          planUsage: { totalSpend: 1200, limit: 2400 },
+        }),
+      }
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
+    expect(ctx.host.sqlite.exec).toHaveBeenCalledTimes(1)
+    expect(ctx.host.sqlite.exec.mock.calls[0][0]).toBe(secondDb)
+    expect(String(ctx.host.sqlite.exec.mock.calls[0][1])).toContain(newToken)
+  })
 })

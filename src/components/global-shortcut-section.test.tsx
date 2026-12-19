@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { GlobalShortcutSection } from "@/components/global-shortcut-section"
 
 function renderSection(globalShortcut: string | null = null) {

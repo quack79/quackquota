@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { resolveResource } from "@tauri-apps/api/path"
+import type { Image as TrayImage } from "@tauri-apps/api/image"
 import { TrayIcon } from "@tauri-apps/api/tray"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { DisplayMode, MenubarIconStyle, MenubarMetric, PluginSettings } from "@/lib/settings"
-import { isWindows } from "@/lib/platform"
+import { isMac, isWindows } from "@/lib/platform"
 import { getEnabledPluginIds } from "@/lib/settings"
 import { getTrayIconSizePx, renderTrayBarsIcon, renderTrayTemplateIcon } from "@/lib/tray-bars-icon"
 import { getTrayPrimaryBars, type TrayPrimaryBar } from "@/lib/tray-primary-progress"
@@ -62,6 +63,8 @@ export function useTrayIcon({
 }: UseTrayIconArgs) {
   const trayRef = useRef<TrayIcon | null>(null)
   const trayGaugeIconPathRef = useRef<string | null>(null)
+  const trayTemplateIconPathRef = useRef<string | null>(null)
+  const trayTemplateFallbackRef = useRef<Promise<TrayImage> | null>(null)
   const trayUpdateTimerRef = useRef<number | null>(null)
   const trayUpdatePendingRef = useRef(false)
   const trayUpdateQueuedRef = useRef(false)
@@ -175,18 +178,30 @@ export function useTrayIcon({
           }
           return Promise.resolve()
         }
-        // macOS tints a template image by alpha, so restore the monochrome
-        // QuackQuota mark rendered in-memory instead of the colour app icon.
+        // macOS tints a template image by alpha, so restore the bundled
+        // monochrome QuackQuota mark instead of the colour app icon. Reuse the
+        // bundled resource path (falling back to one cached in-memory render)
+        // so repeated restores don't allocate a new native image each time.
+        const restoreTemplate = () => {
+          const bundledPath = trayTemplateIconPathRef.current
+          if (bundledPath) {
+            return Promise.resolve<string | TrayImage>(bundledPath)
+          }
+          if (!trayTemplateFallbackRef.current) {
+            trayTemplateFallbackRef.current = renderTrayTemplateIcon(
+              getTrayIconSizePx(window.devicePixelRatio)
+            )
+          }
+          return trayTemplateFallbackRef.current
+        }
         const restore = isWindows
           ? restoreWindowsLogo()
-          : renderTrayTemplateIcon(getTrayIconSizePx(window.devicePixelRatio)).then(
-              async (img) => {
-                await tray.setIcon(img)
-                await tray.setIconAsTemplate(true)
-                await setTrayTitle("")
-                await setTrayTooltip("QuackQuota")
-              }
-            )
+          : restoreTemplate().then(async (img) => {
+              await tray.setIcon(img)
+              await tray.setIconAsTemplate(true)
+              await setTrayTitle("")
+              await setTrayTooltip("QuackQuota")
+            })
         restore
           .catch((e) => {
             console.error("Failed to restore tray gauge icon:", e)
@@ -376,6 +391,16 @@ export function useTrayIcon({
           trayGaugeIconPathRef.current = await resolveResource("icons/tray-icon.png")
         } catch (e) {
           console.error("Failed to resolve tray gauge icon resource:", e)
+        }
+
+        if (isMac) {
+          try {
+            trayTemplateIconPathRef.current = await resolveResource(
+              "icons/tray-icon-template.png"
+            )
+          } catch (e) {
+            console.error("Failed to resolve tray template icon resource:", e)
+          }
         }
 
         if (cancelled) return

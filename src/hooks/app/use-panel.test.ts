@@ -15,6 +15,8 @@ const {
   currentMonitorMock: vi.fn(),
 }))
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
   isTauri: isTauriMock,

@@ -391,4 +391,62 @@ describe("useSettingsBootstrap", () => {
     expect(errorSpy).toHaveBeenCalled()
     errorSpy.mockRestore()
   })
+
+  it("skips startup autostart reconciliation when the setting cannot be loaded", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    loadStartOnLoginMock.mockRejectedValueOnce(new Error("settings unreadable"))
+    const args = createArgs()
+
+    renderHook(() => useSettingsBootstrap(args))
+
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Failed to load start on login:",
+        expect.any(Error)
+      )
+      expect(args.startBatch).toHaveBeenCalled()
+    })
+    expect(isAutostartEnabledMock).not.toHaveBeenCalled()
+    expect(enableAutostartMock).not.toHaveBeenCalled()
+    expect(disableAutostartMock).not.toHaveBeenCalled()
+    expect(args.setStartOnLogin).toHaveBeenCalledWith(false)
+    errorSpy.mockRestore()
+  })
+
+  it("serializes overlapping applyStartOnLogin calls", async () => {
+    const enableGate = Promise.withResolvers<void>()
+    let registered = false
+    loadStartOnLoginMock.mockResolvedValueOnce(false)
+    isAutostartEnabledMock.mockImplementation(async () => registered)
+    enableAutostartMock.mockImplementation(async () => {
+      await enableGate.promise
+      registered = true
+    })
+    disableAutostartMock.mockImplementation(async () => {
+      registered = false
+    })
+
+    const args = createArgs()
+    const { result } = renderHook(() => useSettingsBootstrap(args))
+    await waitFor(() => expect(args.startBatch).toHaveBeenCalled())
+    isAutostartEnabledMock.mockClear()
+    enableAutostartMock.mockClear()
+    disableAutostartMock.mockClear()
+
+    const first = result.current.applyStartOnLogin(true)
+    const second = result.current.applyStartOnLogin(false)
+
+    await waitFor(() => expect(enableAutostartMock).toHaveBeenCalledTimes(1))
+    expect(disableAutostartMock).not.toHaveBeenCalled()
+
+    enableGate.resolve()
+    await Promise.all([first, second])
+
+    expect(disableAutostartMock).toHaveBeenCalledTimes(1)
+    expect(registered).toBe(false)
+    // Second operation only started after the first finished.
+    const enableOrder = enableAutostartMock.mock.invocationCallOrder[0]
+    const disableOrder = disableAutostartMock.mock.invocationCallOrder[0]
+    expect(disableOrder).toBeGreaterThan(enableOrder)
+  })
 })

@@ -147,6 +147,40 @@ fn read_auto_update_interval_minutes(app_handle: &tauri::AppHandle) -> u64 {
     15
 }
 
+/// Read `startOnLogin` from the settings store file directly so startup
+/// reconciliation can tell "no preference saved yet" (default false) apart from
+/// an unreadable or malformed file. The plugin store swallows load errors and
+/// would look identical to an explicit false, letting startup remove a valid
+/// login item on a transient read failure.
+#[cfg(all(desktop, not(target_os = "windows")))]
+fn read_start_on_login_from_path(path: &std::path::Path) -> Result<bool, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("failed to parse {}: {error}", path.display()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{} does not contain a JSON object", path.display()))?;
+    match object.get("startOnLogin") {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(enabled)) => Ok(*enabled),
+        Some(_) => Err(format!(
+            "{} has a non-boolean startOnLogin value",
+            path.display()
+        )),
+    }
+}
+
+#[cfg(all(desktop, not(target_os = "windows")))]
+fn read_start_on_login_setting(app_handle: &tauri::AppHandle) -> Result<bool, String> {
+    let path = tauri_plugin_store::resolve_store_path(app_handle, "settings.json")
+        .map_err(|error| format!("failed to resolve settings path: {error}"))?;
+    read_start_on_login_from_path(&path)
+}
+
 /// Build a one-line "Provider: Metric NN%" summary for the tray tooltip, using
 /// the provider's first progress metric (falling back to its first badge).
 #[cfg(target_os = "windows")]
@@ -1109,33 +1143,38 @@ pub fn run() {
             // the stored "start on login" preference at startup as well, so it
             // matches the setting even when the panel is never opened. Unlike
             // Windows there is no legacy Run-key handoff or cleanup here.
+            // Skip entirely when settings cannot be read: defaulting to false on
+            // a transient read/parse failure would remove a valid login item.
             #[cfg(all(desktop, not(target_os = "windows")))]
             {
                 use tauri_plugin_autostart::ManagerExt;
-                use tauri_plugin_store::StoreExt;
-                let want_autostart = app
-                    .handle()
-                    .store("settings.json")
-                    .ok()
-                    .and_then(|store| store.get("startOnLogin"))
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                let manager = app.autolaunch();
-                match manager.is_enabled() {
-                    Ok(is_enabled) => {
-                        if want_autostart && !is_enabled {
-                            match manager.enable() {
-                                Ok(()) => log::info!("autostart registered"),
-                                Err(e) => log::warn!("autostart registration failed: {}", e),
+                match read_start_on_login_setting(app.handle()) {
+                    Ok(want_autostart) => {
+                        let manager = app.autolaunch();
+                        match manager.is_enabled() {
+                            Ok(is_enabled) => {
+                                if want_autostart && !is_enabled {
+                                    match manager.enable() {
+                                        Ok(()) => log::info!("autostart registered"),
+                                        Err(e) => {
+                                            log::warn!("autostart registration failed: {}", e)
+                                        }
+                                    }
+                                } else if !want_autostart && is_enabled {
+                                    match manager.disable() {
+                                        Ok(()) => log::info!("autostart reconciled to false"),
+                                        Err(e) => {
+                                            log::warn!("autostart reconcile failed: {}", e)
+                                        }
+                                    }
+                                }
                             }
-                        } else if !want_autostart && is_enabled {
-                            match manager.disable() {
-                                Ok(()) => log::info!("autostart reconciled to false"),
-                                Err(e) => log::warn!("autostart reconcile failed: {}", e),
-                            }
+                            Err(e) => log::warn!("autostart is_enabled check failed: {}", e),
                         }
                     }
-                    Err(e) => log::warn!("autostart is_enabled check failed: {}", e),
+                    Err(error) => {
+                        log::warn!("autostart reconcile skipped: {}", error);
+                    }
                 }
             }
 
@@ -1165,6 +1204,45 @@ mod tests {
     };
     use crate::accounts::{AccountKind, ProviderAccount};
     use time::{Date, Month, PrimitiveDateTime, Time};
+
+    #[cfg(all(desktop, not(target_os = "windows")))]
+    #[test]
+    fn start_on_login_setting_distinguishes_missing_and_unreadable() {
+        use super::read_start_on_login_from_path;
+
+        let dir = std::env::temp_dir().join(format!(
+            "quackquota-start-on-login-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.json");
+
+        assert!(!read_start_on_login_from_path(&missing).unwrap());
+
+        let write = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+
+        let enabled = write("enabled.json", r#"{"startOnLogin":true}"#);
+        assert!(read_start_on_login_from_path(&enabled).unwrap());
+        let disabled = write("disabled.json", r#"{"startOnLogin":false}"#);
+        assert!(!read_start_on_login_from_path(&disabled).unwrap());
+        let no_key = write("no-key.json", r#"{"themeMode":"dark"}"#);
+        assert!(!read_start_on_login_from_path(&no_key).unwrap());
+
+        let truncated = write("truncated.json", r#"{"startOnLogin":tr"#);
+        assert!(read_start_on_login_from_path(&truncated).is_err());
+        let wrong_type = write("wrong-type.json", r#"{"startOnLogin":"yes"}"#);
+        assert!(read_start_on_login_from_path(&wrong_type).is_err());
+        let not_object = write("array.json", r#"[]"#);
+        assert!(read_start_on_login_from_path(&not_object).is_err());
+        let empty = write("empty.json", "");
+        assert!(read_start_on_login_from_path(&empty).is_err());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn test_loaded_plugin(id: &str) -> crate::plugin_engine::manifest::LoadedPlugin {
         crate::plugin_engine::manifest::LoadedPlugin {

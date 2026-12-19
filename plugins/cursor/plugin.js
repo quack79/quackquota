@@ -31,8 +31,16 @@
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
   const LOGIN_HINT = "Sign in via Cursor app or run `agent login`."
 
+  function hasUsableAuthValues(values) {
+    const accessToken = values["cursorAuth/accessToken"]
+    const refreshToken = values["cursorAuth/refreshToken"]
+    return (typeof accessToken === "string" && accessToken.trim() !== "") ||
+      (typeof refreshToken === "string" && refreshToken.trim() !== "")
+  }
+
   function readStateValues(ctx, keys) {
     const dbs = stateDbPaths(ctx)
+    let fallback = null
     for (let d = 0; d < dbs.length; d += 1) {
       const values = {}
       let found = false
@@ -49,13 +57,18 @@
         values[key] = value
         if (value) found = true
       }
-      if (found) return { dbPath: dbs[d], values: values }
+      if (hasUsableAuthValues(values)) return { dbPath: dbs[d], values: values }
+      if (found && !fallback) fallback = { dbPath: dbs[d], values: values }
     }
-    return { dbPath: dbs[0], values: {} }
+    return fallback || { dbPath: dbs[0], values: {} }
   }
 
   function writeStateValue(ctx, key, value, stateDbPath) {
-    const STATE_DB = stateDbPath || stateDbPaths(ctx)[0]
+    if (!stateDbPath) {
+      ctx.host.log.warn("sqlite write skipped: no selected state db path for " + key)
+      return false
+    }
+    const STATE_DB = stateDbPath
     try {
       // Escape single quotes in value for SQL
       const escaped = String(value).replace(/'/g, "''")

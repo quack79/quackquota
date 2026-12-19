@@ -5,7 +5,7 @@ import { getCurrentWindow, PhysicalSize, currentMonitor } from "@tauri-apps/api/
 import type { ActiveView } from "@/lib/view-types"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import { getDisplayPluginKey } from "@/lib/accounts"
-import { isWindows } from "@/lib/platform"
+import { isMac } from "@/lib/platform"
 
 // 440 px card + 12 px padding on each side of the panel container.
 const PANEL_WIDTH = 464
@@ -128,10 +128,10 @@ export function usePanel({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      // Primary modifier is Cmd (Meta) on macOS but Ctrl on Windows/Linux —
+      // Primary modifier is Cmd (Meta) only on macOS; Ctrl elsewhere —
       // Win+Arrow is reserved by Windows for window snapping, so never use Meta there.
-      const primaryPressed = isWindows ? event.ctrlKey : event.metaKey
-      const conflictModifier = isWindows ? event.metaKey : event.ctrlKey
+      const primaryPressed = isMac ? event.metaKey : event.ctrlKey
+      const conflictModifier = isMac ? event.ctrlKey : event.metaKey
       if (!primaryPressed || conflictModifier || event.altKey || event.shiftKey) return
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
       if (isEditableTarget(event.target)) return

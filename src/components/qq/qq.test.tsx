@@ -8,6 +8,8 @@ import { QqButton } from "@/components/qq/qq-button"
 import { QqCheckbox, QqInput, QqSelect } from "@/components/qq/qq-controls"
 import { QuotaTrack } from "@/components/qq/quota-track"
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 vi.mock("@/hooks/use-dark-mode", () => ({
   useDarkMode: () => true,
 }))

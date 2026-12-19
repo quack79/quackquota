@@ -2,6 +2,8 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { Onboarding } from "@/components/onboarding"
 
 vi.mock("@/hooks/use-dark-mode", () => ({

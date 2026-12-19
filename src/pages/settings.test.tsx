@@ -16,6 +16,8 @@ vi.mock("@/lib/settings", async (original) => ({
   saveKeepWindowOpen: vi.fn(),
 }))
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { SettingsPage } from "@/pages/settings"
 
 function createProps(

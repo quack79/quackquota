@@ -171,13 +171,13 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let builder = TrayIconBuilder::with_id("tray");
     // Template (monochrome, auto-tinted) icons are a macOS menu-bar concept.
     // On Windows/Linux the tray icon must be a normal full-color image.
+    // `icon_as_template` is the Tauri 2.12 builder API; `icon_templated` only
+    // exists in Tauri 2.13+, and the shared Cargo.lock stays on 2.12.
+    let builder = TrayIconBuilder::with_id("tray").icon(icon);
     #[cfg(target_os = "macos")]
-    let builder = builder.icon_templated(icon);
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder.icon(icon);
+    let builder = builder.icon_as_template(true);
     builder
         .tooltip("QuackQuota")
         .menu(&menu)

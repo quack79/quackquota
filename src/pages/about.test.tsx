@@ -11,6 +11,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: openerState.openUrlMock,
 }))
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { AboutPage, type AboutPageProps } from "@/pages/about"
 
 function renderAbout(overrides: Partial<AboutPageProps> = {}) {

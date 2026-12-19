@@ -42,7 +42,8 @@ describe("SettingsPage on Windows", () => {
     )
 
     await userEvent.click(screen.getByRole("button", { name: "Tray" }))
-    expect(screen.queryByRole("radiogroup", { name: "Menubar icon style" })).toBeNull()
+    expect(screen.queryByRole("radiogroup", { name: "Menu bar icon style" })).toBeNull()
+    expect(screen.queryByText("Menu bar icon")).toBeNull()
     expect(screen.getByLabelText("Tray metric")).toBeInTheDocument()
     expect(screen.getByLabelText("Current tray reading: 70%")).toBeInTheDocument()
     expect(screen.getByText("Tray tooltip")).toBeInTheDocument()

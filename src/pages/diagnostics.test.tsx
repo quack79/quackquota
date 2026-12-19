@@ -7,6 +7,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 import { invoke } from "@tauri-apps/api/core"
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { DiagnosticsPage } from "@/pages/diagnostics"
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")

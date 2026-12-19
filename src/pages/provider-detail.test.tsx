@@ -28,6 +28,8 @@ vi.mock("@/lib/gbp-rate", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
+
 import { GBP_RATE_URL, useGbpRateStore } from "@/lib/gbp-rate"
 import { ProviderDetailPage, type ProviderDetailPageProps } from "@/pages/provider-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
