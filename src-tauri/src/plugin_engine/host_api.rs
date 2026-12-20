@@ -144,18 +144,34 @@ fn read_env_value_via_command(program: &str, args: &[&str]) -> Option<String> {
     sanitize_env_value(&stdout)
 }
 
-fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> String {
-    user_env
-        .and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
-        .or_else(|| read_env_value_via_command("id", &["-un"]))
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    value.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn current_macos_keychain_account_from_inputs(
+    user_env: Option<String>,
+    id_lookup: Option<String>,
+) -> String {
+    non_empty_trimmed(user_env)
+        .or_else(|| non_empty_trimmed(id_lookup))
         .unwrap_or_else(|| "quotaquack-user".to_string())
+}
+
+fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> String {
+    let user = non_empty_trimmed(user_env);
+    let id_lookup = if user.is_some() {
+        None
+    } else {
+        read_env_value_via_command("id", &["-un"])
+    };
+    current_macos_keychain_account_from_inputs(user, id_lookup)
 }
 
 fn current_macos_keychain_account() -> String {
@@ -231,8 +247,8 @@ fn shell_from_env() -> Option<String> {
 }
 
 fn read_env_from_interactive_shell(program: &str, name: &str) -> Option<String> {
-    const START_MARKER: &str = "__QUOTAQUACK_ENV_START__";
-    const END_MARKER: &str = "__QUOTAQUACK_ENV_END__";
+    const START_MARKER: &str = "__QUACKQUOTA_ENV_START__";
+    const END_MARKER: &str = "__QUACKQUOTA_ENV_END__";
 
     let script = format!(
         "printf '{}\\n'; printenv {}; printf '{}\\n'",
@@ -3332,44 +3348,44 @@ mod tests {
         let stdout = concat!(
             "startup banner\n",
             "\u{1b}[31mplugin failed\u{1b}[0m\n",
-            "__QUOTAQUACK_ENV_START__\n",
+            "__QUACKQUOTA_ENV_START__\n",
             "  sk-test-key-12345  \n",
-            "__QUOTAQUACK_ENV_END__\n",
+            "__QUACKQUOTA_ENV_END__\n",
             "\u{1b}[32muser@host\u{1b}[0m\n"
         );
         let value =
-            extract_marked_value(stdout, "__QUOTAQUACK_ENV_START__", "__QUOTAQUACK_ENV_END__");
+            extract_marked_value(stdout, "__QUACKQUOTA_ENV_START__", "__QUACKQUOTA_ENV_END__");
         assert_eq!(value.as_deref(), Some("sk-test-key-12345"));
     }
 
     #[test]
     fn extract_marked_value_strips_inline_terminal_sequences_from_marked_value() {
         let stdout = concat!(
-            "__QUOTAQUACK_ENV_START__\n",
+            "__QUACKQUOTA_ENV_START__\n",
             "\u{1b}[?1000l\n",
             "  sk-test-key-12345\u{1b}[?2004h\r\n",
-            "__QUOTAQUACK_ENV_END__\n"
+            "__QUACKQUOTA_ENV_END__\n"
         );
         let value =
-            extract_marked_value(stdout, "__QUOTAQUACK_ENV_START__", "__QUOTAQUACK_ENV_END__");
+            extract_marked_value(stdout, "__QUACKQUOTA_ENV_START__", "__QUACKQUOTA_ENV_END__");
         assert_eq!(value.as_deref(), Some("sk-test-key-12345"));
     }
 
     #[test]
     fn extract_marked_value_returns_none_when_marked_value_is_empty() {
-        let stdout = "__QUOTAQUACK_ENV_START__\n  \n__QUOTAQUACK_ENV_END__\n";
+        let stdout = "__QUACKQUOTA_ENV_START__\n  \n__QUACKQUOTA_ENV_END__\n";
         let value =
-            extract_marked_value(stdout, "__QUOTAQUACK_ENV_START__", "__QUOTAQUACK_ENV_END__");
+            extract_marked_value(stdout, "__QUACKQUOTA_ENV_START__", "__QUACKQUOTA_ENV_END__");
         assert!(value.is_none());
     }
 
     #[test]
     fn parse_interactive_shell_env_output_does_not_fallback_to_end_marker_for_empty_value() {
-        let stdout = "__QUOTAQUACK_ENV_START__\n  \n__QUOTAQUACK_ENV_END__\n";
+        let stdout = "__QUACKQUOTA_ENV_START__\n  \n__QUACKQUOTA_ENV_END__\n";
         let value = parse_interactive_shell_env_output(
             stdout,
-            "__QUOTAQUACK_ENV_START__",
-            "__QUOTAQUACK_ENV_END__",
+            "__QUACKQUOTA_ENV_START__",
+            "__QUACKQUOTA_ENV_END__",
         );
         assert!(value.is_none());
     }
@@ -3379,8 +3395,8 @@ mod tests {
         let stdout = "\u{1b}[?1000l\n  sk-test-key-12345\u{1b}[?2004h\r\n";
         let value = parse_interactive_shell_env_output(
             stdout,
-            "__QUOTAQUACK_ENV_START__",
-            "__QUOTAQUACK_ENV_END__",
+            "__QUACKQUOTA_ENV_START__",
+            "__QUACKQUOTA_ENV_END__",
         );
         assert_eq!(value.as_deref(), Some("sk-test-key-12345"));
     }
@@ -3616,7 +3632,7 @@ mod tests {
             }
 
             let blocked: Option<String> = get
-                .call(("__QUOTAQUACK_TEST_NOT_WHITELISTED__".to_string(),))
+                .call(("__QUACKQUOTA_TEST_NOT_WHITELISTED__".to_string(),))
                 .expect("get blocked var");
             assert!(
                 blocked.is_none(),
@@ -3624,7 +3640,7 @@ mod tests {
             );
 
             let js_blocked: Option<String> = ctx
-                .eval(r#"__openusage_ctx.host.env.get("__QUOTAQUACK_TEST_NOT_WHITELISTED__")"#)
+                .eval(r#"__openusage_ctx.host.env.get("__QUACKQUOTA_TEST_NOT_WHITELISTED__")"#)
                 .expect("js get blocked var");
             assert!(
                 js_blocked.is_none(),
@@ -3690,8 +3706,24 @@ mod tests {
     #[test]
     fn current_macos_keychain_account_prefers_explicit_user_value() {
         assert_eq!(
-            current_macos_keychain_account_from_user_env(Some("quotaquack-test-user".to_string())),
-            "quotaquack-test-user"
+            current_macos_keychain_account_from_user_env(Some("quackquota-test-user".to_string())),
+            "quackquota-test-user"
+        );
+    }
+
+    #[test]
+    fn current_macos_keychain_account_falls_back_to_legacy_user_without_user_or_id() {
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(None, None),
+            "quotaquack-user"
+        );
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(Some(String::new()), None),
+            "quotaquack-user"
+        );
+        assert_eq!(
+            current_macos_keychain_account_from_inputs(Some("   ".to_string()), None),
+            "quotaquack-user"
         );
     }
 
@@ -3726,7 +3758,7 @@ mod tests {
     fn keychain_find_generic_password_args_for_account_include_account_and_service() {
         let args = keychain_find_generic_password_args_for_account(
             "Claude Code-credentials",
-            "quotaquack-test-user",
+            "quackquota-test-user",
         );
         let rendered: Vec<String> = args
             .into_iter()
@@ -3738,7 +3770,7 @@ mod tests {
             vec![
                 "find-generic-password",
                 "-a",
-                "quotaquack-test-user",
+                "quackquota-test-user",
                 "-s",
                 "Claude Code-credentials",
                 "-w",
@@ -3771,7 +3803,7 @@ mod tests {
     fn keychain_add_generic_password_args_for_account_include_update_account_service_and_value() {
         let args = keychain_add_generic_password_args_for_account(
             "Claude Code-credentials",
-            "quotaquack-test-user",
+            "quackquota-test-user",
             "secret-value",
         );
         let rendered: Vec<String> = args
@@ -3785,7 +3817,7 @@ mod tests {
                 "add-generic-password",
                 "-U",
                 "-a",
-                "quotaquack-test-user",
+                "quackquota-test-user",
                 "-s",
                 "Claude Code-credentials",
                 "-w",
@@ -4433,7 +4465,7 @@ mod tests {
 
     #[test]
     fn ccusage_path_entries_with_home_and_existing_path_preserves_order() {
-        let home = std::path::PathBuf::from("/tmp/quotaquack-home");
+        let home = std::path::PathBuf::from("/tmp/quackquota-home");
         let existing = std::env::join_paths([
             std::path::PathBuf::from("/usr/bin"),
             std::path::PathBuf::from("/bin"),
@@ -4492,7 +4524,7 @@ mod tests {
 
     #[test]
     fn ccusage_enriched_path_with_preserves_entries_after_join_and_split() {
-        let home = std::path::PathBuf::from("/tmp/quotaquack-home");
+        let home = std::path::PathBuf::from("/tmp/quackquota-home");
         let existing = std::env::join_paths([
             std::path::PathBuf::from("/usr/bin"),
             std::path::PathBuf::from("/bin"),
@@ -4520,7 +4552,7 @@ mod tests {
 
     #[test]
     fn nvm_default_bin_path_resolves_version_with_v_prefix() {
-        let home = std::env::temp_dir().join("quotaquack-test-nvm-v-prefix");
+        let home = std::env::temp_dir().join("quackquota-test-nvm-v-prefix");
         let alias_dir = home.join(".nvm/alias");
         std::fs::create_dir_all(&alias_dir).expect("create alias dir");
         std::fs::write(alias_dir.join("default"), "v22.16.0").expect("write alias");
@@ -4531,7 +4563,7 @@ mod tests {
 
     #[test]
     fn nvm_default_bin_path_resolves_version_without_v_prefix() {
-        let home = std::env::temp_dir().join("quotaquack-test-nvm-no-v-prefix");
+        let home = std::env::temp_dir().join("quackquota-test-nvm-no-v-prefix");
         let alias_dir = home.join(".nvm/alias");
         std::fs::create_dir_all(&alias_dir).expect("create alias dir");
         std::fs::write(alias_dir.join("default"), "22.16.0").expect("write alias");
@@ -4542,7 +4574,7 @@ mod tests {
 
     #[test]
     fn nvm_default_bin_path_returns_none_when_alias_missing() {
-        let home = std::env::temp_dir().join("quotaquack-test-nvm-no-alias");
+        let home = std::env::temp_dir().join("quackquota-test-nvm-no-alias");
         let _ = std::fs::remove_dir_all(&home);
         let result = nvm_default_bin_path(&home);
         assert_eq!(result, None);
@@ -4550,7 +4582,7 @@ mod tests {
 
     #[test]
     fn ccusage_path_entries_with_includes_nvm_default_version() {
-        let home = std::env::temp_dir().join("quotaquack-test-nvm-entries");
+        let home = std::env::temp_dir().join("quackquota-test-nvm-entries");
         let alias_dir = home.join(".nvm/alias");
         std::fs::create_dir_all(&alias_dir).expect("create alias dir");
         std::fs::write(alias_dir.join("default"), "22.16.0").expect("write alias");
@@ -4782,7 +4814,7 @@ Saved lockfile
         use std::os::unix::fs::PermissionsExt;
 
         let test_id = format!(
-            "quotaquack-ccusage-legacy-fallback-{}",
+            "quackquota-ccusage-legacy-fallback-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system time")
@@ -4907,7 +4939,7 @@ esac
         }
 
         let test_id = format!(
-            "quotaquack-ccusage-timeout-{}",
+            "quackquota-ccusage-timeout-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system time")

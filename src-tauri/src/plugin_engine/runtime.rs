@@ -808,7 +808,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir().join(format!("quotaquack-test-{}-{}", label, nanos))
+        std::env::temp_dir().join(format!("quackquota-test-{}-{}", label, nanos))
     }
 
     fn error_text(output: PluginOutput) -> String {

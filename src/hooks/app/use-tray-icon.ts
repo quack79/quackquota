@@ -160,7 +160,7 @@ export function useTrayIcon({
       // Windows tray icons are full-color app logos (not menu-bar templates).
       // setIconAsTemplate(true) forces a monochrome black silhouette there, and
       // the per-provider in-icon metric only refreshes while the panel is open,
-      // so on Windows we keep the static color QuotaQuack logo (set by Rust at
+      // so on Windows we keep the static color QuackQuota logo (set by Rust at
       // tray creation) and only update the hover tooltip below.
       const isWindows =
         typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
@@ -169,7 +169,7 @@ export function useTrayIcon({
         if (gaugePath) {
           const ops: Promise<unknown>[] = [tray.setIcon(gaugePath)]
           if (!isWindows) ops.push(tray.setIconAsTemplate(true))
-          ops.push(setTrayTitle(""), setTrayTooltip("QuotaQuack"))
+          ops.push(setTrayTitle(""), setTrayTooltip("QuackQuota"))
           Promise.all(ops)
             .catch((e) => {
               console.error("Failed to restore tray gauge icon:", e)
@@ -263,7 +263,7 @@ export function useTrayIcon({
       const updateTooltip = () => setTrayTooltip(tooltip)
 
       if (isWindows) {
-        // Leave the static full-color QuotaQuack tray icon in place; only the
+        // Leave the static full-color QuackQuota tray icon in place; only the
         // hover tooltip carries the live usage on Windows.
         updateTooltip()
           .catch((e) => {

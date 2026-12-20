@@ -14,7 +14,7 @@ On Windows `~` is `%USERPROFILE%`, so the files live in `%USERPROFILE%\.local\sh
 
 ## Credentials
 
-QuotaQuack never writes or refreshes OpenCode's credentials; it only reads them.
+QuackQuota never writes or refreshes OpenCode's credentials; it only reads them.
 
 1. `auth.json` (OpenCode 1.x): an `opencode-go` entry with a non-empty `key` (Go API key).
 2. `opencode.db` → `credential` table (OpenCode 2.x, written by `opencode auth login`), active rows with `integration_id` of `opencode-go` (preferred) or `opencode`:

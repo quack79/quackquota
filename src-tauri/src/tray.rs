@@ -138,7 +138,7 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
     ];
 
     let separator = PredefinedMenuItem::separator(app_handle)?;
-    let about = MenuItem::with_id(app_handle, "about", "About QuotaQuack", true, None::<&str>)?;
+    let about = MenuItem::with_id(app_handle, "about", "About QuackQuota", true, None::<&str>)?;
     let quit = MenuItem::with_id(app_handle, "quit", "Quit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
@@ -158,7 +158,7 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
         // Template (monochrome, auto-tinted) icons are a macOS menu-bar concept.
         // On Windows/Linux the tray icon must be a normal full-color image.
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("QuotaQuack")
+        .tooltip("QuackQuota")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| {

@@ -63,15 +63,15 @@ Returns rate limit windows, optional credits, and available on-demand rate limit
 
 Both rate_limit windows are enforced simultaneously — hitting either limit throttles the user.
 
-QuotaQuack floors the remaining credit balance to a whole number and displays its fixed USD
+QuackQuota floors the remaining credit balance to a whole number and displays its fixed USD
 equivalent at `$0.04` per credit. For example, `820.6969075` renders as
 `$32.80 · 820 credits`. The credit balance is unbounded; the API does not provide a maximum.
 
-When available, QuotaQuack displays the on-demand reset count as the first detail text metric,
+When available, QuackQuota displays the on-demand reset count as the first detail text metric,
 for example `1 available`. When the count is greater than zero, it also fetches per-credit
 detail from `/backend-api/wham/rate-limit-reset-credits` (below) to show when each reset credit
 expires — unused credits expire ~30 days after they are granted. If that request fails,
-QuotaQuack falls back to showing just the count from this response.
+QuackQuota falls back to showing just the count from this response.
 
 ### GET /backend-api/wham/rate-limit-reset-credits
 
@@ -92,7 +92,7 @@ one expires. Codex-only.
 
 ```jsonc
 {
-  "available_count": 2,                      // optional; QuotaQuack counts "available" credits if absent
+  "available_count": 2,                      // optional; QuackQuota counts "available" credits if absent
   "credits": [
     {
       "id": "RateLimitResetCredit_...",
@@ -107,7 +107,7 @@ one expires. Codex-only.
 }
 ```
 
-QuotaQuack lists each available credit soonest-expiry first, showing the time remaining
+QuackQuota lists each available credit soonest-expiry first, showing the time remaining
 (e.g. `17d 16h left`) with the absolute expiry date as a subtitle. Credits expiring within
 72 hours are highlighted. Up to six credits are listed individually; any beyond that collapse
 into a `+N more` line.
@@ -125,14 +125,14 @@ Codex CLI supports multiple credential storage modes:
 
 For `keyring`/`auto`, Codex may not keep `auth.json` on disk. If keyring save succeeds, Codex removes the fallback `auth.json`.
 
-QuotaQuack Codex plugin auth lookup order:
+QuackQuota Codex plugin auth lookup order:
 
 1. `CODEX_HOME/auth.json` (when `CODEX_HOME` is set)
 2. `~/.config/codex/auth.json`
 3. `~/.codex/auth.json`
 4. macOS keychain service `Codex Auth` (fallback)
 
-If file-based OAuth credentials are missing, invalid, or fail with an auth/session error during refresh or usage lookup, QuotaQuack tries the macOS keychain fallback. Non-auth usage failures, such as server errors or invalid responses, are shown directly.
+If file-based OAuth credentials are missing, invalid, or fail with an auth/session error during refresh or usage lookup, QuackQuota tries the macOS keychain fallback. Non-auth usage failures, such as server errors or invalid responses, are shown directly.
 
 Keychain fallback is available on macOS only.
 

@@ -1,4 +1,4 @@
-# QuotaQuack — Brand guidelines
+# QuackQuota — Brand guidelines
 
 **Get your quotas in a row.**
 
@@ -6,18 +6,18 @@ Version 1.0 · Proposed brand direction · December 2026
 
 ## 1. Brand identity
 
-QuotaQuack is a lightweight Windows desktop utility for monitoring AI service usage, remaining allowances and reset windows. It helps users understand their available capacity at a glance, without interrupting their workflow.
+QuackQuota is a lightweight Windows desktop utility for monitoring AI service usage, remaining allowances and reset windows. It helps users understand their available capacity at a glance, without interrupting their workflow.
 
 | Element | Standard |
 |---|---|
-| Product name | QuotaQuack |
+| Product name | QuackQuota |
 | Primary tagline | Get your quotas in a row. |
 | Descriptive subtitle | AI usage monitoring for Windows |
-| Repository slug | `quotaquack` |
-| Executable name | `QuotaQuack.exe` |
+| Repository slug | `quackquota` |
+| Executable name | `QuackQuota.exe` |
 | Mascot | Quacky (proposed) |
 
-Always write the product name as **QuotaQuack** in user-facing text. Use `quotaquack` for lowercase technical identifiers where appropriate. Do not use Quota Quack, Quotaquack or QUOTAQUACK as the standard display name.
+Always write the product name as **QuackQuota** in user-facing text. Use `quackquota` for lowercase technical identifiers where appropriate. Do not use Quack Quota, Quackquota or QUOTAQUACK as the standard display name.
 
 ## 2. Positioning and personality
 
@@ -29,11 +29,11 @@ The brand is friendly, lightweight, practical and quietly playful. The duck give
 
 Suggested short description:
 
-> QuotaQuack brings your AI usage, remaining allowances and reset windows together in one convenient Windows desktop utility.
+> QuackQuota brings your AI usage, remaining allowances and reset windows together in one convenient Windows desktop utility.
 
 Suggested README introduction:
 
-> **Get your quotas in a row.** QuotaQuack helps you keep track of your AI usage and limits at a glance, so you can spend less time checking allowances and more time getting things done.
+> **Get your quotas in a row.** QuackQuota helps you keep track of your AI usage and limits at a glance, so you can spend less time checking allowances and more time getting things done.
 
 ## 3. Visual identity
 
@@ -41,17 +41,20 @@ Suggested README introduction:
 
 | Token | Hex | Role |
 |---|---|---|
-| `brand-yellow` | `#FFD365` | Primary duck colour and brand accent |
-| `brand-orange` | `#FF943D` | Duck bill and secondary accent |
-| `brand-charcoal` | `#20242D` | Dark brand background and facial details |
-| `brand-white` | `#FFFFFF` | Light foreground |
+| `brand-forest` | `#024237` | Deep tile background (gradient start) |
+| `brand-green` | `#00794A` | Tile highlight (gradient end) |
+| `brand-mint` | `#86CDB4` | Progress arc and accent |
+| `brand-mint-muted` | `#347C65` | Remaining-quota arc on the tile |
+| `brand-white` | `#FEFEFE` | White duck and light foreground |
+| `brand-bill` | `#FEBF28` | Duck bill accent |
+| `brand-eye` | `#0A4C47` | Eye and dark facial detail |
 | `brand-muted` | `#AEB4C0` | Secondary text on dark surfaces |
 | `status-healthy` | `#65CE96` | Healthy allowance |
 | `status-warning` | `#FFD365` | Elevated usage |
 | `status-critical` | `#F27676` | Near limit |
 | `status-exhausted` | `#9199A5` | Confirmed exhausted allowance |
 
-The yellow duck is the default brand mark; status colours are reserved for live usage indicators. Use charcoal text on yellow rather than white. Adapt backgrounds and foregrounds to the operating system theme. Validate contrast in the actual interface; do not rely on colour alone to communicate status.
+The green tile with the white duck is the default brand mark; status colours are reserved for live usage indicators. Keep the tile's deep-green gradient subtle and use flat shapes inside it. Adapt backgrounds and foregrounds to the operating system theme. Validate contrast in the actual interface; do not rely on colour alone to communicate status.
 
 ### Typography
 
@@ -59,17 +62,17 @@ Use the native Windows UI font stack (Segoe UI Variable / Segoe UI with a system
 
 ## 4. Logo and mascot
 
-The primary logo concept is a simple side-profile yellow duck facing right, with an orange bill, a small charcoal eye and an integrated usage meter on its body. The meter uses three filled bars and one subdued bar, communicating capacity remaining. Keep the silhouette rounded, friendly and recognisable.
+The logo is a friendly white duck sitting inside a circular quota gauge that doubles as a Q, on a rounded deep-green tile. The bright mint arc marks the used quota and the muted arc the remainder, with a yellow-orange bill and dark-green eye. Keep the silhouette bold, rounded and recognisable from 256 px down to 16 px.
 
-- Primary app icon: yellow duck on a rounded charcoal tile.
-- Secondary mark: standalone duck silhouette on transparent background.
-- Wordmark: QuotaQuack in a clean semibold sans-serif.
-- Small icon: simplified duck silhouette, omitting meter details where they become illegible.
-- Leave at least 10% of the icon canvas as clear space around the mark; avoid clipping the bill or tail.
-- Avoid gradients, tiny text, fine outlines and excessive detail in small icons.
-- The meter in the static logo is illustrative, not a real usage reading.
+- Primary app icon: white duck inside a mint progress ring on a rounded deep-green tile.
+- Secondary mark: the same tile mark; the ring reads as a Q and as a quota gauge.
+- Wordmark: QuackQuota in a clean semibold sans-serif.
+- Small icon: simplified duck profile with a thicker ring, broader bill and larger eye for 16 to 32 px and the tray.
+- Leave at least 10% of the icon canvas as clear space around the mark; avoid clipping the bill.
+- Keep the tile gradient subtle; avoid tiny text, fine outlines and excessive detail in small icons.
+- The gauge in the static logo is illustrative, not a real usage reading.
 
-The accompanying `branding/quotaquack-concept.svg` is a preliminary editable vector concept, not a final production icon.
+The editable source files live in `branding/`: `quackquota-mark.svg` (full mark), `quackquota-icon-small.svg` (16 to 32 px and tray variant), and 512 px PNG exports `quackquota-icon-512.png` and `quackquota-mark-512.png`.
 
 ## 5. Windows application and tray icons
 
@@ -118,11 +121,13 @@ Suggested layout (adapt to the existing project structure):
 ```text
 BRANDING.md
 branding/
-  quotaquack-concept.svg
-  # Future: production logos, tray assets and export specifications
+  quackquota-mark.svg
+  quackquota-icon-small.svg
+  quackquota-icon-512.png
+  quackquota-mark-512.png
 ```
 
-When migrating from OpenUsage Windows, audit the following before shipping:
+When migrating from QuotaQuack or OpenUsage Windows, audit the following before shipping:
 
 - README, screenshots, documentation, website, release notes and badges.
 - Display name, window titles, tray tooltips, About dialog and notifications.
@@ -135,11 +140,11 @@ Do not blindly rename persistent identifiers. Review compatibility with existing
 
 ## 8. Naming and legal status
 
-QuotaQuack is the selected creative name, not a legally cleared trademark. Preliminary searches shared during naming showed no obvious exact-match application or public GitHub repository; this does not establish availability or non-infringement. Domain availability is unverified.
+QuackQuota is the selected creative name, not a legally cleared trademark. Preliminary searches shared during naming showed no obvious exact-match application or public GitHub repository; this does not establish availability or non-infringement. Domain availability is unverified.
 
 Before public release, check relevant trademark registers (UK IPO, EUIPO and USPTO as appropriate), confusingly similar names, GitHub, app stores and domain registrations. Review the original project's licence and trademark requirements. Do not imply affiliation with upstream projects or AI service providers. Use provider names only as necessary to accurately identify supported services.
 
-Potential domains to investigate: `quotaquack.com`, `quotaquack.app`, `quotaquack.dev`.
+Potential domains to investigate: `quackquota.com`, `quackquota.app`, `quackquota.dev`.
 
 ## 9. Brand acceptance checklist
 

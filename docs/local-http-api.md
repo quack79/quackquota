@@ -1,6 +1,6 @@
 # Local HTTP API
 
-QuotaQuack exposes a read-only HTTP API on the loopback interface so other local apps can consume the same usage data shown in the menu bar.
+QuackQuota exposes a read-only HTTP API on the loopback interface so other local apps can consume the same usage data shown in the menu bar.
 
 **Base URL:** `http://127.0.0.1:6736`
 

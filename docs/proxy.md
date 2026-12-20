@@ -1,15 +1,15 @@
 # Proxy Configuration
 
-QuotaQuack can route provider and plugin HTTP requests through an optional proxy.
+QuackQuota can route provider and plugin HTTP requests through an optional proxy.
 
 - Supported proxy types: `socks5://`, `http://`, `https://`
-- Config file: `~/.quotaquack/config.json` (on Windows, `%USERPROFILE%\.quotaquack\config.json`)
+- Config file: `~/.quackquota/config.json` (on Windows, `%USERPROFILE%\.quackquota\config.json`)
 - Default: off
 - UI: none
 
 ## Config File
 
-Create `~/.quotaquack/config.json`:
+Create `~/.quackquota/config.json`:
 
 ```json
 {
@@ -34,14 +34,14 @@ You can also use an authenticated proxy URL:
 ## Behavior
 
 - Config is loaded once when the app starts.
-- Restart QuotaQuack after changing the file.
-- If `~/.quotaquack/config.json` does not exist, the pre-rename `~/.openusage/config.json` is still read, so existing proxy setups keep working.
+- Restart QuackQuota after changing the file.
+- If `~/.quackquota/config.json` does not exist, pre-rename `~/.quotaquack/config.json` and `~/.openusage/config.json` are still read in that order, so existing proxy setups keep working.
 - `localhost`, `127.0.0.1`, and `::1` always bypass the proxy.
 - Missing, disabled, invalid, or unreadable config leaves proxying off.
 - Proxy credentials are redacted in logs.
 
 ## Scope
 
-This applies to provider and plugin HTTP requests that go through QuotaQuack's built-in HTTP client.
+This applies to provider and plugin HTTP requests that go through QuackQuota's built-in HTTP client.
 
 It is not a general macOS system proxy setting and does not automatically proxy unrelated subprocess network traffic.

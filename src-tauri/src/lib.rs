@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod app_nap;
+mod autostart_handoff;
 mod config;
+mod legacy_install;
 mod legacy_migration;
 mod local_http_api;
 mod log_path;
@@ -194,7 +196,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
         // Reset the tooltip so it doesn't keep showing a stale provider summary
         // after the user disables every provider.
         if let Some(tray) = app_handle.tray_by_id("tray") {
-            let _ = tray.set_tooltip(Some("QuotaQuack"));
+            let _ = tray.set_tooltip(Some("QuackQuota"));
         }
         return;
     }
@@ -223,7 +225,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
 
     if let Some(tray) = app_handle.tray_by_id("tray") {
         let tooltip = if summary.is_empty() {
-            "QuotaQuack".to_string()
+            "QuackQuota".to_string()
         } else {
             summary.join("\n")
         };
@@ -644,14 +646,13 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
-/// Runs the one-time OpenUsage → QuotaQuack data migration (see
-/// `legacy_migration`). Failures are logged and never block startup.
-fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
+/// Runs the one-time QuotaQuack/OpenUsage → QuackQuota data migration (see
+/// `legacy_migration`). Failures are logged and stop setup before any settings
+/// writer can create a default `settings.json` over the legacy settings.
+fn migrate_from_legacy(app_handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
 
-    let Ok(app_data_dir) = app_handle.path().app_data_dir() else {
-        return;
-    };
+    let app_data_dir = app_handle.path().app_data_dir()?;
     match legacy_migration::migrate_app_data(&app_data_dir) {
         Ok(legacy_migration::MigrationOutcome::Migrated { from, files }) => {
             log::info!(
@@ -659,24 +660,17 @@ fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
                 files,
                 plugin_engine::host_api::redact_log_message(&from.display().to_string())
             );
-            // If the user had "start on login" on, QuotaQuack takes it over
-            // (the autostart reconcile step registers it), so drop the old
-            // OpenUsage entry rather than launching both apps at sign-in.
-            #[cfg(target_os = "windows")]
-            {
-                let start_on_login = std::fs::read_to_string(app_data_dir.join("settings.json"))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    .and_then(|v| v.get("startOnLogin").and_then(|b| b.as_bool()))
-                    .unwrap_or(false);
-                if start_on_login {
-                    legacy_migration::remove_legacy_autostart_entry();
-                }
-            }
         }
         Ok(outcome) => log::debug!("migration: {:?}", outcome),
-        Err(e) => log::warn!("migration from OpenUsage failed: {}", e),
+        Err(error) => {
+            log::error!(
+                "migration from QuotaQuack/OpenUsage failed; aborting startup before settings are written: {}",
+                error
+            );
+            return Err(error.into());
+        }
     }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -752,6 +746,7 @@ pub fn run() {
             list_plugins,
             get_cached_usage,
             get_log_path,
+            legacy_install::get_legacy_quotaquack_install,
             provider_credentials::has_provider_api_key,
             provider_credentials::set_provider_api_key,
             provider_credentials::delete_provider_api_key,
@@ -770,12 +765,14 @@ pub fn run() {
             use tauri::Manager;
 
             let version = app.package_info().version.to_string();
-            log::info!("QuotaQuack v{} starting", version);
+            log::info!("QuackQuota v{} starting", version);
 
-            // One-time copy of OpenUsage's settings and data into the new app
-            // data directory (the identifier changed in the rebrand). Must run
-            // before anything opens the settings store.
-            migrate_from_openusage(app.handle());
+            // One-time copy of QuotaQuack's (or OpenUsage's) settings and data
+            // into the new app data directory (the identifier changed in the
+            // rebrand). Must complete before anything opens or writes the
+            // settings store: an error stops setup instead of letting a
+            // default settings.json hide the legacy settings on the next launch.
+            migrate_from_legacy(app.handle())?;
 
             // Load config early (lazy init via OnceLock, zero-cost after)
             let _proxy = config::get_resolved_proxy();
@@ -856,6 +853,10 @@ pub fn run() {
             // scripts are suspended — so without this a user who enables it and
             // never opens the panel, or who changes it out-of-band via Windows
             // Settings, would have a registry state that doesn't match the setting.
+            // The new Run value must point at this executable (stale or missing
+            // values are repaired by enabling it again) and be confirmed before
+            // the one-time pending QuotaQuack Run-entry cleanup runs. OpenUsage
+            // Run entries are never touched.
             #[cfg(target_os = "windows")]
             {
                 use tauri_plugin_autostart::ManagerExt;
@@ -869,18 +870,63 @@ pub fn run() {
                     .unwrap_or(false);
                 let manager = app.autolaunch();
                 match manager.is_enabled() {
-                    Ok(is_enabled) if is_enabled != want_autostart => {
-                        let result = if want_autostart {
-                            manager.enable()
-                        } else {
-                            manager.disable()
-                        };
-                        match result {
-                            Ok(()) => log::info!("autostart reconciled to {}", want_autostart),
-                            Err(e) => log::warn!("autostart reconcile failed: {}", e),
+                    Ok(is_enabled) => {
+                        if want_autostart {
+                            let current_exe = std::env::current_exe().ok();
+                            let expected_exe = current_exe.as_deref();
+                            let new_value_confirmed = || {
+                                expected_exe.is_some_and(autostart_handoff::new_run_value_confirmed)
+                            };
+                            let outcome = autostart_handoff::handoff_start_on_login(
+                                true,
+                                is_enabled && new_value_confirmed(),
+                                || match manager.enable() {
+                                    Ok(()) => {
+                                        log::info!("autostart registered");
+                                        true
+                                    }
+                                    Err(e) => {
+                                        log::warn!("autostart registration failed: {}", e);
+                                        false
+                                    }
+                                },
+                                new_value_confirmed,
+                                || {
+                                    autostart_handoff::cleanup_pending_legacy_autostart(
+                                        &app_data_dir,
+                                    )
+                                },
+                            );
+                            match outcome {
+                                autostart_handoff::StartOnLoginHandoff::LegacyCleaned => {
+                                    log::info!(
+                                        "autostart confirmed; pending legacy start-on-login cleanup complete"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::LegacyCleanupPending => {
+                                    log::warn!(
+                                        "autostart confirmed; legacy start-on-login cleanup pending retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::RegistrationFailed => {
+                                    log::warn!(
+                                        "autostart not registered; keeping pending legacy start-on-login cleanup for retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::ConfirmationFailed => {
+                                    log::warn!(
+                                        "autostart Run value not confirmed for this executable; keeping pending legacy cleanup for retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::Disabled => {}
+                            }
+                        } else if is_enabled {
+                            match manager.disable() {
+                                Ok(()) => log::info!("autostart reconciled to false"),
+                                Err(e) => log::warn!("autostart reconcile failed: {}", e),
+                            }
                         }
                     }
-                    Ok(_) => {}
                     Err(e) => log::warn!("autostart is_enabled check failed: {}", e),
                 }
             }

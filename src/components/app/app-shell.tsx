@@ -9,6 +9,7 @@ import {
   isPanelDragStart,
   type PanelDragSession,
 } from "@/components/app/panel-drag"
+import { LegacyInstallNotice } from "@/components/legacy-install-notice"
 import { PanelFooter } from "@/components/panel-footer"
 import { SideNav, type NavPlugin, type PluginContextAction } from "@/components/side-nav"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
@@ -162,6 +163,7 @@ export function AppShell({
                 className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-card dark:from-muted/50 to-transparent transition-opacity duration-200 ${canScrollDown ? "opacity-100" : "opacity-0"}`}
               />
             </div>
+            <LegacyInstallNotice />
             <PanelFooter
               version={appVersion}
               autoUpdateNextAt={autoUpdateNextAt}

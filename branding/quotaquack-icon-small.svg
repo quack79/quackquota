@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
-  <title id="title">QuotaQuack small icon</title>
-  <desc id="desc">Simplified QuotaQuack duck for 16 to 32 pixel sizes and the tray: the meter is omitted and the eye enlarged so it stays visible.</desc>
-  <rect width="128" height="128" rx="28" fill="#20242D"/>
-  <path d="M14 66 Q25 73 34 75 Q48 60 68 62 L78 62 Q103 62 103 83 Q103 105 73 105 H47 Q22 105 14 66Z" fill="#FFD365"/>
-  <circle cx="78" cy="45" r="24" fill="#FFD365"/>
-  <path d="M98 42 Q108 43 116 50 Q108 57 98 57Z" fill="#FF943D"/>
-  <circle cx="85" cy="39" r="6.5" fill="#20242D"/>
-</svg>
