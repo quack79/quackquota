@@ -23,10 +23,12 @@ import {
   loadMenubarMetric,
   loadPluginSettings,
   loadResetTimerDisplayMode,
+  loadLegacyQuotaQuackNoticeDismissed,
   loadRetirementNoticeDismissedAt,
   loadStartOnLogin,
   loadTimeFormatMode,
   RETIREMENT_NOTICE_INTERVAL_MS,
+  saveLegacyQuotaQuackNoticeDismissed,
   saveRetirementNoticeDismissedAt,
   shouldShowRetirementNotice,
   migrateLegacyTraySettings,
@@ -499,5 +501,27 @@ describe("settings", () => {
   it("ignores a negative retirement notice dismissal value", async () => {
     storeState.set("retirementNoticeDismissedAt", -5)
     await expect(loadRetirementNoticeDismissedAt()).resolves.toBeNull()
+  })
+
+  it("defaults the legacy QuotaQuack notice to not dismissed", async () => {
+    await expect(loadLegacyQuotaQuackNoticeDismissed()).resolves.toBe(false)
+  })
+
+  it("only treats a stored boolean true as legacy notice dismissed", async () => {
+    storeState.set("legacyQuotaQuackNoticeDismissed", "true")
+    await expect(loadLegacyQuotaQuackNoticeDismissed()).resolves.toBe(false)
+
+    storeState.set("legacyQuotaQuackNoticeDismissed", 1)
+    await expect(loadLegacyQuotaQuackNoticeDismissed()).resolves.toBe(false)
+
+    storeState.set("legacyQuotaQuackNoticeDismissed", true)
+    await expect(loadLegacyQuotaQuackNoticeDismissed()).resolves.toBe(true)
+  })
+
+  it("saves the legacy QuotaQuack notice dismissal flag", async () => {
+    await saveLegacyQuotaQuackNoticeDismissed()
+    expect(storeState.get("legacyQuotaQuackNoticeDismissed")).toBe(true)
+    expect(storeSaveMock).toHaveBeenCalledTimes(1)
+    await expect(loadLegacyQuotaQuackNoticeDismissed()).resolves.toBe(true)
   })
 })

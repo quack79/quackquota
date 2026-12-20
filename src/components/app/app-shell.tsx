@@ -10,6 +10,7 @@ import {
   isPanelDragStart,
   type PanelDragSession,
 } from "@/components/app/panel-drag"
+import { LegacyInstallNotice } from "@/components/legacy-install-notice"
 import { PanelFooter } from "@/components/panel-footer"
 import { PanelHeader } from "@/components/qq/panel-header"
 import { QqButton } from "@/components/qq/qq-button"
@@ -346,6 +347,7 @@ export function AppShell({
             onCheckForUpdates={checkForUpdates}
           />
         </div>
+        <LegacyInstallNotice />
         <PanelFooter
           enabledCount={displayPlugins.length}
           refreshing={refreshing}

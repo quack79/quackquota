@@ -14,9 +14,9 @@ jobs:
     name: Build & Test (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -47,3 +47,18 @@ jobs:
         # token resolution), so they must run serially — parallel runs race on
         # shared env state (e.g. ZAI_API_KEY). Matches the documented command.
         run: cargo test -- --test-threads=1
+
+      - name: Build Windows NSIS installer (PR)
+        if: github.event_name == 'pull_request'
+        # Unsigned PR test build: disable updater artifacts so no updater
+        # signing key is needed.
+        run: npm run tauri -- build --bundles nsis --ci --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Upload Windows installer artifact
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: quackquota-windows-installer-pr${{ github.event.pull_request.number }}
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 14
+          if-no-files-found: error
