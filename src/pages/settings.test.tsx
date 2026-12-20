@@ -400,6 +400,7 @@ describe("SettingsPage provider accounts", () => {
       />
     )
     await openTab("Providers")
+    await userEvent.click(screen.getByText("Accounts"))
 
     expect(screen.getByText("Accounts")).toBeInTheDocument()
     expect(
@@ -428,6 +429,7 @@ describe("SettingsPage provider accounts", () => {
       />
     )
     await openTab("Providers")
+    await userEvent.click(screen.getByText("Accounts"))
     await userEvent.click(
       screen.getByRole("button", { name: "Save current login" })
     )

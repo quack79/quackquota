@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const gbpState = vi.hoisted(() => ({
@@ -208,6 +208,51 @@ describe("OverviewPage", () => {
     expect(soon).toHaveClass("qq-tone-soon")
   })
 
+  it("renders a switch-required saved login as a muted paused account row", () => {
+    const base = createPlugin({
+      id: "claude",
+      name: "Claude",
+      lines: [
+        { type: "progress", label: "Session", scope: "overview" },
+        { type: "progress", label: "Weekly", scope: "overview" },
+      ],
+      primaryCandidates: ["Session"],
+      weeklyCandidate: "Weekly",
+      dataLines: [
+        { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+      ],
+    })
+    const plugin: DisplayPluginState = {
+      ...base,
+      accountKey: "claude:work",
+      account: {
+        id: "claude:work",
+        providerId: "claude",
+        kind: "folder",
+        displayLabel: "Work",
+        enabled: true,
+      },
+      data: {
+        ...base.data!,
+        accountId: "claude:work",
+        accountLabel: "Work",
+      },
+    }
+
+    render(<OverviewPage {...createProps({ plugins: [plugin] })} />)
+
+    const row = screen.getByRole("button", {
+      name: "Claude, Work, Needs switch, Paused, Switch to this login to refresh",
+    })
+    expect(row).toHaveClass("qq-tone-muted")
+    expect(row).not.toHaveClass("qq-tone-warn")
+    expect(within(row).getByText("Needs switch")).toBeInTheDocument()
+    expect(within(row).getByText("Paused")).toBeInTheDocument()
+    expect(within(row).getByText("Switch to this login to refresh")).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Update failed/)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull()
+  })
+
   it("orders rows manually, by attention, and keeps manual order for weekly", () => {
     const plugins = [
       createPlugin({
@@ -397,6 +442,34 @@ describe("OverviewPage multi-account rows", () => {
     return [defaultRow, workRow]
   }
 
+  function fixtureRow(used = 95): DisplayPluginState {
+    const base = createPlugin({
+      id: "claude",
+      name: "Claude",
+      primaryCandidates: ["Session"],
+    })
+    return {
+      ...base,
+      accountKey: "claude:fixture",
+      account: {
+        id: "claude:fixture",
+        providerId: "claude",
+        kind: "fixture",
+        displayLabel: "Test account 2",
+        enabled: true,
+        fixture: "claude-test-2",
+      },
+      data: {
+        providerId: "claude",
+        displayName: "Claude",
+        iconUrl: "claude.svg",
+        lines: [progressLine("Session", used, 100, future(2 * 3600_000))],
+        accountId: "claude:fixture",
+        accountLabel: "Test account 2",
+      },
+    }
+  }
+
   it("groups two accounts under a provider heading and selects account rows", () => {
     const onSelectProvider = vi.fn()
     const rows = claudeRows()
@@ -434,5 +507,41 @@ describe("OverviewPage multi-account rows", () => {
     expect(screen.queryByText("Current login")).toBeNull()
     const row = screen.getByRole("button", { name: /^Claude, Available, 60% left/ })
     expect(row).toHaveTextContent("Claude")
+  })
+
+  it("keeps fixture rows visible with a Test tag but excludes them from the account count", () => {
+    const [defaultRow] = claudeRows()
+    const fixture = fixtureRow()
+    render(
+      <OverviewPage
+        {...createProps({ plugins: [defaultRow!, fixture] })}
+      />
+    )
+
+    expect(screen.getByText("1 account")).toBeInTheDocument()
+    expect(screen.queryByText("2 accounts")).toBeNull()
+    const fixtureButton = screen.getByRole("button", {
+      name: /^Claude, Test account 2, Test, Near limit, 5% left/,
+    })
+    expect(within(fixtureButton).getByText("Test")).toBeInTheDocument()
+    expect(fixtureButton).toHaveTextContent("Test account 2")
+  })
+
+  it("sorts fixture rows last in attention order", () => {
+    useAppUiStore.getState().setOverviewSort("attention")
+    const [defaultRow, workRow] = claudeRows()
+    const fixture = fixtureRow(95)
+    const { container } = render(
+      <OverviewPage
+        {...createProps({
+          plugins: [defaultRow!, fixture, workRow!],
+        })}
+      />
+    )
+
+    const orderedKeys = Array.from(
+      container.querySelectorAll("[data-quota-provider]")
+    ).map((element) => element.getAttribute("data-quota-provider"))
+    expect(orderedKeys).toEqual(["claude", "claude:abcd1234", "claude:fixture"])
   })
 })

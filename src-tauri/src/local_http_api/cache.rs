@@ -258,6 +258,18 @@ pub fn cache_successful_output(output: &PluginOutput) {
     schedule_cache_flush_locked(&mut state);
 }
 
+pub fn remove_account(account_id: &str) {
+    let mut state = cache_state().lock().expect("cache state poisoned");
+    let before = state.snapshots.len();
+    state.snapshots.retain(|key, snapshot| {
+        key != account_id && snapshot.account_id.as_deref() != Some(account_id)
+    });
+    if state.snapshots.len() != before {
+        state.dirty_generation = state.dirty_generation.wrapping_add(1);
+        schedule_cache_flush_locked(&mut state);
+    }
+}
+
 pub(crate) fn invalidate_provider(provider_id: &str) {
     let prefix = format!("{}:", provider_id);
     let mut state = cache_state().lock().expect("cache state poisoned");
@@ -266,12 +278,9 @@ pub(crate) fn invalidate_provider(provider_id: &str) {
         key != provider_id
             && snapshot.provider_id != provider_id
             && !key.starts_with(&prefix)
-            && !snapshot
-                .account_id
-                .as_deref()
-                .is_some_and(|account_id| {
-                    account_id == provider_id || account_id.starts_with(&prefix)
-                })
+            && !snapshot.account_id.as_deref().is_some_and(|account_id| {
+                account_id == provider_id || account_id.starts_with(&prefix)
+            })
     });
     if state.snapshots.len() != before {
         state.dirty_generation = state.dirty_generation.wrapping_add(1);
@@ -635,6 +644,36 @@ mod tests {
     }
 
     #[test]
+    #[serial]
+    fn remove_account_removes_only_that_account_snapshot() {
+        let dir = temp_dir("cache-remove-account");
+        std::fs::create_dir_all(&dir).unwrap();
+        init(&dir, vec!["claude".to_string()]);
+
+        cache_successful_output(&make_output("claude", "Claude"));
+        let mut extra = make_output("claude", "Claude");
+        extra.account_id = Some("claude:abcd1234".to_string());
+        extra.account_label = Some("Work".to_string());
+        cache_successful_output(&extra);
+        flush_cache();
+
+        remove_account("claude:abcd1234");
+        flush_cache();
+
+        let loaded = load_cache(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded.contains_key("claude"));
+        assert!(!loaded.contains_key("claude:abcd1234"));
+        assert!(
+            cached_snapshots()
+                .iter()
+                .all(|snapshot| snapshot.account_id.as_deref() != Some("claude:abcd1234"))
+        );
+        wait_for_cache_writer_idle();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn load_cache_returns_empty_on_missing_file() {
         let dir = temp_dir("no-cache");
         let loaded = load_cache(&dir);
@@ -664,7 +703,11 @@ mod tests {
         flush_cache();
         invalidate_provider("openrouter");
         flush_cache();
-        assert!(cached_snapshots().iter().all(|s| s.provider_id != "openrouter"));
+        assert!(
+            cached_snapshots()
+                .iter()
+                .all(|s| s.provider_id != "openrouter")
+        );
         let loaded = load_cache(&dir);
         assert!(!loaded.contains_key("openrouter"));
         assert!(loaded.contains_key("codex"));

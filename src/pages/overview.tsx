@@ -3,7 +3,11 @@ import { QuotaRow } from "@/components/quota/quota-row"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
 import { useNowTicker } from "@/hooks/use-now-ticker"
-import { getDisplayPluginKey, getRowAccountLabel } from "@/lib/accounts"
+import {
+  getDisplayPluginKey,
+  getRowAccountLabel,
+  isFixtureAccount,
+} from "@/lib/accounts"
 import { useGbpRate } from "@/lib/gbp-rate"
 import {
   getOverviewMetric,
@@ -40,9 +44,12 @@ const ATTENTION_WEIGHTS: Record<QuotaState, number> = {
   error: 3,
   soon: 4,
   normal: 5,
+  switch: 5,
   loading: 6,
   unavailable: 6,
 }
+
+const FIXTURE_ATTENTION_WEIGHT = 7
 
 function resetTitleFor(
   plugin: DisplayPluginState,
@@ -69,6 +76,17 @@ type OverviewGroup = {
   providerId: string
   providerName: string
   rows: OverviewRow[]
+}
+
+function rowAttentionWeight(row: OverviewRow): number {
+  return isFixtureAccount(row.plugin)
+    ? FIXTURE_ATTENTION_WEIGHT
+    : ATTENTION_WEIGHTS[row.metric.state]
+}
+
+function groupAccountCountLabel(rows: OverviewRow[]): string {
+  const count = rows.filter((row) => !isFixtureAccount(row.plugin)).length
+  return `${count} ${count === 1 ? "account" : "accounts"}`
 }
 
 export function OverviewPage({
@@ -124,14 +142,13 @@ export function OverviewPage({
   if (overviewSort === "attention") {
     for (const group of groups) {
       group.rows.sort(
-        (a, b) =>
-          ATTENTION_WEIGHTS[a.metric.state] - ATTENTION_WEIGHTS[b.metric.state]
+        (a, b) => rowAttentionWeight(a) - rowAttentionWeight(b)
       )
     }
     groups.sort(
       (a, b) =>
-        Math.min(...a.rows.map((row) => ATTENTION_WEIGHTS[row.metric.state])) -
-        Math.min(...b.rows.map((row) => ATTENTION_WEIGHTS[row.metric.state]))
+        Math.min(...a.rows.map(rowAttentionWeight)) -
+        Math.min(...b.rows.map(rowAttentionWeight))
     )
   }
 
@@ -154,7 +171,7 @@ export function OverviewPage({
                 <span className="font-[640] text-qq-ink/80">
                   {group.providerName}
                 </span>
-                <span>{group.rows.length} accounts</span>
+                <span>{groupAccountCountLabel(group.rows)}</span>
               </div>
               {group.rows.map(({ plugin, metric, key }) => (
                 <QuotaRow

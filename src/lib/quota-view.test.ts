@@ -12,12 +12,14 @@ import {
   getOverviewMetric,
   getOverviewTextLine,
   getPrimaryProgressLine,
+  getSwitchLoginBadge,
   getWindowDetail,
   getWeeklyProgressLine,
   isSignInError,
   needsAttention,
   pluginSubtitle,
   quotaToneClass,
+  SWITCH_LOGIN_HINT,
 } from "@/lib/quota-view"
 
 const NOW = Date.UTC(2026, 11, 19, 10, 42)
@@ -95,11 +97,13 @@ describe("quota-view helpers", () => {
   it("maps tones and attention states", () => {
     expect(quotaToneClass("near")).toBe("qq-tone-near")
     expect(quotaToneClass("auth")).toBe("qq-tone-warn")
+    expect(quotaToneClass("switch")).toBe("qq-tone-muted")
     expect(needsAttention("near")).toBe(true)
     expect(needsAttention("out")).toBe(true)
     expect(needsAttention("auth")).toBe(true)
     expect(needsAttention("stale")).toBe(true)
     expect(needsAttention("soon")).toBe(false)
+    expect(needsAttention("switch")).toBe(false)
     expect(needsAttention("normal")).toBe(false)
   })
 
@@ -266,6 +270,50 @@ describe("quota-view helpers", () => {
     )
     expect(unavailable.state).toBe("unavailable")
     expect(unavailable.valueText).toBe("No reading")
+  })
+
+  it("returns a muted paused status for a switch-required saved login badge", () => {
+    const switched = plugin({
+      meta: {
+        ...plugin().meta,
+        id: "claude",
+        name: "Claude",
+        primaryCandidates: ["Session"],
+        weeklyCandidate: "Weekly",
+        lines: [
+          { type: "progress", label: "Session", scope: "overview" },
+          { type: "progress", label: "Weekly", scope: "overview" },
+        ],
+      },
+      data: {
+        providerId: "claude",
+        displayName: "Claude",
+        iconUrl: "",
+        lines: [{ type: "badge", label: "Status", text: SWITCH_LOGIN_HINT }],
+      },
+    })
+
+    expect(SWITCH_LOGIN_HINT).toBe("Switch to this login to refresh")
+    expect(getSwitchLoginBadge(switched)?.label).toBe("Status")
+    expect(getOverviewMetric(switched, { displayMode: "left", now: NOW })).toMatchObject({
+      state: "switch",
+      tone: "muted",
+      statusLabel: "Needs switch",
+      valueText: "Paused",
+      windowLabel: "Switch to this login to refresh",
+      trackFraction: null,
+      kind: "status",
+    })
+    expect(needsAttention(getOverviewMetric(switched, { displayMode: "left", now: NOW }).state)).toBe(false)
+
+    const similar = plugin({
+      ...switched,
+      data: {
+        ...switched.data!,
+        lines: [{ type: "badge", label: "Status", text: `${SWITCH_LOGIN_HINT} now` }],
+      },
+    })
+    expect(getSwitchLoginBadge(similar)).toBeNull()
   })
 
   it("renders balance and text providers in rows", () => {

@@ -247,6 +247,7 @@ export function useSettingsBootstrap({
             .filter(
               (account) =>
                 account.kind !== "default" &&
+                account.matchesDefault !== true &&
                 account.enabled !== false &&
                 enabledProviderIds.has(account.providerId)
             )

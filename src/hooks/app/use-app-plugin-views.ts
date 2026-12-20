@@ -64,7 +64,9 @@ export function useAppPluginViews({
       if (!meta) continue
 
       const stored = (accountsByProvider.get(id) ?? []).filter(
-        (account) => account.kind === "default" || account.enabled !== false
+        (account) =>
+          (account.kind === "default" || account.enabled !== false) &&
+          !(account.kind !== "default" && account.matchesDefault === true)
       )
       const ordered = [
         ...stored.filter((account) => account.kind === "default"),
@@ -93,25 +95,7 @@ export function useAppPluginViews({
         }
       })
 
-      // A saved login can mirror the currently active default (for example a
-      // swap tool's active login captured into the vault). Keep one row per
-      // identity: hide the default row while an extra account shares its key.
-      const extraIdentityKeys = new Set(
-        providerRows
-          .filter((row) => row.account?.kind !== "default")
-          .map(
-            (row) =>
-              row.data?.accountIdentity?.key ?? row.account?.identity?.key
-          )
-          .filter((key): key is string => Boolean(key))
-      )
-      const deduped = providerRows.filter((row) => {
-        if (row.account?.kind !== "default") return true
-        const defaultKey =
-          row.data?.accountIdentity?.key ?? row.account?.identity?.key
-        return !defaultKey || !extraIdentityKeys.has(defaultKey)
-      })
-      rows.push(...deduped)
+      rows.push(...providerRows)
     }
     return rows
   }, [pluginSettings, pluginStates, pluginsMeta, accounts])

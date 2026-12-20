@@ -271,6 +271,9 @@ html[data-platform="macos"] .qq-window {
 .qq-tone-warn {
   --qq-tone: var(--qq-warn);
 }
+.qq-tone-muted {
+  --qq-tone: var(--qq-muted);
+}
 
 .qq-track {
   position: relative;

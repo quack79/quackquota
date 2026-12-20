@@ -6,6 +6,7 @@ import {
   getDisplayPluginKey,
   getRowAccountLabel,
   isExtraAccount,
+  isFixtureAccount,
 } from "@/lib/accounts"
 import { quotaToneClass, type OverviewMetric } from "@/lib/quota-view"
 import { cn } from "@/lib/utils"
@@ -37,11 +38,12 @@ export function QuotaRow({
     label ?? (isExtraAccount(plugin) ? accountLabel : name)
   const includeAccountLabel =
     isExtraAccount(plugin) || displayLabel !== name
+  const isFixture = isFixtureAccount(plugin)
   const loading = metric.state === "loading"
   const showState = !loading && metric.state !== "normal"
 
   const labelPrefix = includeAccountLabel
-    ? `${name}, ${displayLabel}, `
+    ? `${name}, ${displayLabel}${isFixture ? ", Test" : ""}, `
     : `${name}, `
   const ariaLabel = loading
     ? `${labelPrefix.replace(/, $/, "")}, Loading usage`
@@ -64,6 +66,11 @@ export function QuotaRow({
       <span className="min-w-0">
         <span className="block text-[13px] font-[650] leading-[1.25]">
           {displayLabel}
+          {isFixture ? (
+            <span className="ml-1.5 inline-block rounded-[4px] bg-qq-surface px-1 py-0.5 align-middle text-[10px] font-[650] text-qq-muted">
+              Test
+            </span>
+          ) : null}
           {showState ? (
             <span className="ml-1.5 inline-block text-[10px] font-[650] text-[var(--qq-tone)]">
               {metric.statusLabel}

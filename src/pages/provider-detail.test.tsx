@@ -33,7 +33,7 @@ vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
 import { GBP_RATE_URL, useGbpRateStore } from "@/lib/gbp-rate"
 import { ProviderDetailPage, type ProviderDetailPageProps } from "@/pages/provider-detail"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
-import type { MetricLine } from "@/lib/plugin-types"
+import type { MetricLine, ProviderAccountKind } from "@/lib/plugin-types"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const NOW = Date.now()
@@ -102,7 +102,7 @@ function createProps(overrides: Partial<ProviderDetailPageProps> = {}): Provider
   }
 }
 
-const isoFromNow = (ms: number) => new Date(NOW + ms).toISOString()
+const isoFromNow = (ms: number) => new Date(Date.now() + ms).toISOString()
 
 describe("ProviderDetailPage", () => {
   beforeEach(() => {
@@ -129,6 +129,11 @@ describe("ProviderDetailPage", () => {
   })
 
   it("renders primary and weekly windows with pace, reset, chart, more lines, and links", async () => {
+    // The local token chart marks the last point as today when its label
+    // matches the current local date. Pin the clock so the 12/19 point stays
+    // "today" regardless of when the suite runs.
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date(2026, 11, 19, 12, 0, 0))
     const user = userEvent.setup()
     const points = [
       { label: "12/17", value: 1_000, valueLabel: "1K tokens" },
@@ -456,13 +461,47 @@ describe("ProviderDetailPage", () => {
     rerender(<ProviderDetailPage {...createProps({ plugin: emptyPlugin })} />)
     expect(screen.getByText(/No reading yet\./)).toBeInTheDocument()
   })
+
+  it("shows the switch hint in a muted status section without an error note or Retry", () => {
+    const plugin = createPlugin({
+      id: "claude",
+      name: "Claude",
+      lines: [
+        { type: "progress", label: "Session", scope: "overview" },
+        { type: "progress", label: "Weekly", scope: "overview" },
+      ],
+      primaryCandidates: ["Session"],
+      weeklyCandidate: "Weekly",
+      dataLines: [
+        { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+      ],
+      lastUpdatedAt: NOW,
+    })
+
+    render(<ProviderDetailPage {...createProps({ plugin })} />)
+
+    const hint = screen.getByText("Switch to this login to refresh")
+    const section = hint.closest("section")
+    expect(section).not.toBeNull()
+    expect(section).toHaveAttribute("aria-label", "Status")
+    expect(section).toHaveClass("qq-tone-muted")
+    expect(section).not.toHaveClass("qq-tone-warn")
+    expect(screen.getByRole("heading", { name: "Status" })).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Last known reading|Couldn't update/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Check connection" })).toBeNull()
+    expect(document.querySelector(".qq-tone-warn")).toBeNull()
+    expect(screen.getByRole("button", { name: "All providers" })).toBeInTheDocument()
+  })
 })
 
 describe("ProviderDetailPage account tabs", () => {
   function accountRow(
     accountKey: string,
     label: string,
-    used: number
+    used: number,
+    kind?: ProviderAccountKind,
+    fixture?: string
   ): DisplayPluginState {
     const row = createPlugin({
       id: "claude",
@@ -485,9 +524,10 @@ describe("ProviderDetailPage account tabs", () => {
       account: {
         id: accountKey,
         providerId: "claude",
-        kind: accountKey === "claude" ? "default" : "folder",
+        kind: kind ?? (accountKey === "claude" ? "default" : "folder"),
         displayLabel: label,
         enabled: true,
+        fixture,
       },
       data: row.data
         ? {
@@ -521,10 +561,70 @@ describe("ProviderDetailPage account tabs", () => {
     expect(tabs.map((tab) => tab.textContent)).toEqual(["Current login", "Work"])
     expect(tabs[0]).toHaveAttribute("aria-selected", "false")
     expect(tabs[1]).toHaveAttribute("aria-selected", "true")
+    expect(tabs[0]).toHaveAttribute("title", "Current login")
+    expect(tabs[0]).toHaveAttribute("tabindex", "-1")
+    expect(tabs[1]).toHaveAttribute("tabindex", "0")
+    const panel = screen.getByRole("tabpanel")
+    expect(panel).toHaveAttribute("id", tabs[1]!.getAttribute("aria-controls"))
+    expect(panel).toHaveAttribute("aria-labelledby", tabs[1]!.id)
+    expect(panel).toHaveAttribute("tabindex", "0")
     expect(screen.getByText("20% left")).toBeInTheDocument()
 
     await userEvent.click(tabs[0]!)
     expect(onSelectAccount).toHaveBeenCalledWith("claude")
+  })
+
+  it("supports roving keyboard navigation and labels fixture tabs", async () => {
+    const onSelectAccount = vi.fn()
+    const defaultRow = accountRow("claude", "Current login", 40)
+    const workRow = accountRow("claude:work", "Work", 80)
+    const fixtureRow = accountRow(
+      "claude:fixture",
+      "Test account 2",
+      95,
+      "fixture",
+      "claude-test-2"
+    )
+
+    render(
+      <ProviderDetailPage
+        {...createProps({
+          plugin: workRow,
+          accounts: [defaultRow, workRow, fixtureRow],
+          onSelectAccount,
+        })}
+      />
+    )
+
+    const tabs = screen.getAllByRole("tab")
+    expect(within(tabs[2]!).getByText("Test")).toBeInTheDocument()
+    expect(tabs[2]).toHaveTextContent("Test account 2")
+    expect(tabs[2]).toHaveAttribute("title", "Test account 2")
+
+    tabs[1]!.focus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude")
+    expect(tabs[0]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{End}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:fixture")
+    expect(tabs[2]).toHaveFocus()
+
+    tabs[2]!.focus()
+    await userEvent.keyboard("{Home}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude")
+    expect(tabs[0]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{ArrowRight}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:work")
+    expect(tabs[1]).toHaveFocus()
+
+    tabs[0]!.focus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(onSelectAccount).toHaveBeenLastCalledWith("claude:fixture")
+    expect(tabs[2]).toHaveFocus()
   })
 
   it("does not render account tabs for a single account", () => {
@@ -535,5 +635,6 @@ describe("ProviderDetailPage account tabs", () => {
       />
     )
     expect(screen.queryByRole("tablist")).toBeNull()
+    expect(screen.queryByRole("tabpanel")).toBeNull()
   })
 })

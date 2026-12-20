@@ -10,6 +10,7 @@ import {
   isPanelDragStart,
   type PanelDragSession,
 } from "@/components/app/panel-drag"
+import { LegacyInstallNotice } from "@/components/legacy-install-notice"
 import { PanelFooter } from "@/components/panel-footer"
 import { PanelHeader } from "@/components/qq/panel-header"
 import { QqButton } from "@/components/qq/qq-button"
@@ -25,6 +26,7 @@ import {
   getDisplayPluginKey,
   getRowAccountLabel,
   isExtraAccount,
+  isFixtureAccount,
 } from "@/lib/accounts"
 import {
   formatRefreshCooldown,
@@ -185,7 +187,10 @@ export function AppShell({
   })
   const now = Math.max(tickerNow, clockNow)
 
-  const attentionCount = displayPlugins.filter((plugin) =>
+  const countedPlugins = displayPlugins.filter(
+    (plugin) => !isFixtureAccount(plugin)
+  )
+  const attentionCount = countedPlugins.filter((plugin) =>
     needsAttention(getOverviewMetric(plugin, { displayMode }).state)
   ).length
 
@@ -200,12 +205,16 @@ export function AppShell({
       title = "Welcome"
     } else {
       title = "Usage"
-      const rowUnit = displayPlugins.some((plugin) => isExtraAccount(plugin))
-        ? "accounts"
-        : "providers"
-      subtitle = `${displayPlugins.length} ${rowUnit} · ${
-        attentionCount ? `${attentionCount} need attention` : "All checked"
+      const rowUnit = countedPlugins.some((plugin) => isExtraAccount(plugin))
+        ? "account"
+        : "provider"
+      const countLabel = `${countedPlugins.length} ${rowUnit}${
+        countedPlugins.length === 1 ? "" : "s"
       }`
+      const attentionLabel = attentionCount
+        ? `${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`
+        : "All checked"
+      subtitle = `${countLabel} · ${attentionLabel}`
       actions = (
         <QqSelect
           aria-label="Provider ordering or weekly view"
@@ -361,8 +370,9 @@ export function AppShell({
             onCheckForUpdates={checkForUpdates}
           />
         </div>
+        <LegacyInstallNotice />
         <PanelFooter
-          enabledCount={displayPlugins.length}
+          enabledCount={countedPlugins.length}
           refreshing={refreshing}
           lastCheckedAt={lastCheckedAt}
           hasErrors={hasErrors}

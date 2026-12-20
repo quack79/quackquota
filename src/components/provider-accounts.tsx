@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { open } from "@tauri-apps/plugin-dialog"
 import { QqButton } from "@/components/qq/qq-button"
 import { QqCheckbox, QqInput } from "@/components/qq/qq-controls"
-import { formatAccountSource } from "@/lib/accounts"
+import { formatAccountSource, isFixtureAccount } from "@/lib/accounts"
 import type {
   AddAccountInput,
   DiscoveredAccount,
@@ -30,6 +30,19 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
+function nextFixtureId(providerId: string, accounts: ProviderAccount[]): string {
+  const used = new Set(
+    accounts
+      .filter((account) => account.kind === "fixture" && account.fixture)
+      .map((account) => account.fixture!)
+  )
+  const base = `${providerId}-test`
+  if (!used.has(base)) return base
+  let suffix = 2
+  while (used.has(`${base}-${suffix}`)) suffix += 1
+  return `${base}-${suffix}`
+}
+
 function AccountRow({
   account,
   onUpdateAccount,
@@ -42,23 +55,37 @@ function AccountRow({
   run: (task: () => Promise<unknown>) => void
 }) {
   const [labelDraft, setLabelDraft] = useState(account.label ?? "")
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
 
   useEffect(() => {
     setLabelDraft(account.label ?? "")
   }, [account.label])
 
   const isDefault = account.kind === "default"
+  const isFixture = isFixtureAccount(account)
 
   return (
     <li className="rounded-[7px] border border-qq-line bg-qq-base px-2 py-1.5">
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-[12px] font-[640] leading-[1.3]">
-            {account.displayLabel}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div className="truncate text-[12px] font-[640] leading-[1.3]">
+              {account.displayLabel}
+            </div>
+            {isFixture ? (
+              <span className="shrink-0 rounded-[4px] bg-qq-surface px-1 py-0.5 text-[9px] font-[650] text-qq-muted">
+                Test
+              </span>
+            ) : null}
           </div>
           <div className="truncate text-[11px] leading-[1.3] text-qq-muted">
             {formatAccountSource(account)}
           </div>
+          {account.matchesDefault ? (
+            <div className="truncate text-[11px] leading-[1.3] text-qq-muted">
+              Matches current login
+            </div>
+          ) : null}
         </div>
         {isDefault ? (
           <span className="shrink-0 rounded-[5px] bg-qq-surface px-1.5 py-0.5 text-[10px] font-[640] text-qq-muted">
@@ -76,21 +103,53 @@ function AccountRow({
                 run(() => onUpdateAccount(account.id, { enabled }))
               }}
             />
+            {!confirmingRemove ? (
+              <QqButton
+                variant="dim"
+                className="min-h-7 px-1.5 text-[11px]"
+                aria-label={`Remove ${account.displayLabel}`}
+                disabled={!onRemoveAccount}
+                onClick={() => {
+                  if (!onRemoveAccount) return
+                  setConfirmingRemove(true)
+                }}
+              >
+                Remove
+              </QqButton>
+            ) : null}
+          </div>
+        )}
+      </div>
+      {confirmingRemove ? (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 rounded-[6px] bg-qq-base px-2 py-1 text-[11px]">
+          <span>
+            {account.kind === "vault" ? "Remove saved login?" : "Remove account?"}
+          </span>
+          <div className="flex items-center gap-1">
             <QqButton
-              variant="dim"
+              variant="secondary"
               className="min-h-7 px-1.5 text-[11px]"
-              aria-label={`Remove ${account.displayLabel}`}
+              aria-label={`Confirm remove ${account.displayLabel}`}
               disabled={!onRemoveAccount}
               onClick={() => {
                 if (!onRemoveAccount) return
+                setConfirmingRemove(false)
                 run(() => onRemoveAccount(account.id))
               }}
             >
               Remove
             </QqButton>
+            <QqButton
+              variant="dim"
+              className="min-h-7 px-1.5 text-[11px]"
+              aria-label={`Cancel removing ${account.displayLabel}`}
+              onClick={() => setConfirmingRemove(false)}
+            >
+              Cancel
+            </QqButton>
           </div>
-        )}
-      </div>
+        </div>
+      ) : null}
       {!isDefault ? (
         <div className="mt-1.5 flex min-w-0 items-center gap-1">
           <QqInput
@@ -128,7 +187,9 @@ export function ProviderAccounts({
   onCaptureAccount,
   onDiscoverAccounts,
 }: ProviderAccountsProps) {
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(() =>
+    accounts.some((account) => account.kind !== "default")
+  )
   const [error, setError] = useState<string | null>(null)
   const [folderPath, setFolderPath] = useState("")
   const [credentialsText, setCredentialsText] = useState("")
@@ -224,17 +285,7 @@ export function ProviderAccounts({
       setError("Accounts are not available.")
       return
     }
-    const usedFixtures = new Set(
-      accounts
-        .filter((account) => account.kind === "fixture")
-        .map((account) => account.fixture ?? account.providerId)
-    )
-    const baseFixture = `${providerId}-test`
-    const fixture = !usedFixtures.has(baseFixture)
-      ? baseFixture
-      : !usedFixtures.has(`${baseFixture}-2`)
-        ? `${baseFixture}-2`
-        : baseFixture
+    const fixture = nextFixtureId(providerId, accounts)
     return run(async () => {
       await onAddAccount({ providerId, kind: "fixture", fixture })
     })
@@ -390,6 +441,11 @@ export function ProviderAccounts({
           <textarea
             aria-label={`Credentials for ${providerName}`}
             placeholder="Paste account credentials"
+            spellCheck={false}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            data-gramm="false"
             className="min-h-[54px] w-full resize-y rounded-[6px] border border-qq-line bg-qq-base px-2 py-1 text-[12px] text-qq-ink placeholder:text-qq-muted"
             value={credentialsText}
             onChange={(event) => setCredentialsText(event.target.value)}

@@ -43,3 +43,12 @@ export function isExtraAccount(
   }
   return accountOrPlugin.kind !== "default"
 }
+
+export function isFixtureAccount(
+  accountOrPlugin: ProviderAccount | PluginAccountLike
+): boolean {
+  if ("meta" in accountOrPlugin) {
+    return accountOrPlugin.account?.kind === "fixture"
+  }
+  return accountOrPlugin.kind === "fixture"
+}

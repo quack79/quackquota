@@ -329,6 +329,14 @@ describe("useSettingsBootstrap", () => {
         displayLabel: "Paused",
         enabled: false,
       },
+      {
+        id: "codex:cafe0000",
+        providerId: "codex",
+        kind: "vault",
+        displayLabel: "Saved",
+        enabled: true,
+        matchesDefault: true,
+      },
     ]
     invokeMock.mockImplementation(async (command: string) => {
       if (command === "list_plugins") {
