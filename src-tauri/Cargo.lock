@@ -3462,6 +3462,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "windows-registry",
 ]
 
 [[package]]

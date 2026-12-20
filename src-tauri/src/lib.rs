@@ -1,7 +1,9 @@
 mod accounts;
 #[cfg(target_os = "macos")]
 mod app_nap;
+mod autostart_handoff;
 mod config;
+mod legacy_install;
 mod legacy_migration;
 mod local_http_api;
 mod log_path;
@@ -860,13 +862,12 @@ fn capture_account(
 }
 
 /// Runs the one-time QuotaQuack/OpenUsage → QuackQuota data migration (see
-/// `legacy_migration`). Failures are logged and never block startup.
-fn migrate_from_legacy(app_handle: &tauri::AppHandle) {
+/// `legacy_migration`). Failures are logged and stop setup before any settings
+/// writer can create a default `settings.json` over the legacy settings.
+fn migrate_from_legacy(app_handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
 
-    let Ok(app_data_dir) = app_handle.path().app_data_dir() else {
-        return;
-    };
+    let app_data_dir = app_handle.path().app_data_dir()?;
     match legacy_migration::migrate_app_data(&app_data_dir) {
         Ok(legacy_migration::MigrationOutcome::Migrated { from, files }) => {
             log::info!(
@@ -876,8 +877,15 @@ fn migrate_from_legacy(app_handle: &tauri::AppHandle) {
             );
         }
         Ok(outcome) => log::debug!("migration: {:?}", outcome),
-        Err(e) => log::warn!("migration from QuotaQuack/OpenUsage failed: {}", e),
+        Err(error) => {
+            log::error!(
+                "migration from QuotaQuack/OpenUsage failed; aborting startup before settings are written: {}",
+                error
+            );
+            return Err(error.into());
+        }
     }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -960,6 +968,7 @@ pub fn run() {
             capture_account,
             get_cached_usage,
             get_log_path,
+            legacy_install::get_legacy_quotaquack_install,
             provider_credentials::has_provider_api_key,
             provider_credentials::set_provider_api_key,
             provider_credentials::delete_provider_api_key,
@@ -982,8 +991,10 @@ pub fn run() {
 
             // One-time copy of QuotaQuack's (or OpenUsage's) settings and data
             // into the new app data directory (the identifier changed in the
-            // rebrand). Must run before anything opens the settings store.
-            migrate_from_legacy(app.handle());
+            // rebrand). Must complete before anything opens or writes the
+            // settings store: an error stops setup instead of letting a
+            // default settings.json hide the legacy settings on the next launch.
+            migrate_from_legacy(app.handle())?;
 
             // Load config early (lazy init via OnceLock, zero-cost after)
             let _proxy = config::get_resolved_proxy();
@@ -1064,10 +1075,10 @@ pub fn run() {
             // scripts are suspended — so without this a user who enables it and
             // never opens the panel, or who changes it out-of-band via Windows
             // Settings, would have a registry state that doesn't match the setting.
-            // This also retries the QuotaQuack/OpenUsage Run-entry handoff on
-            // every launch, independent of the data migration marker: the new
-            // Run value must be registered and confirmed first, then legacy
-            // entries are removed.
+            // The new Run value must point at this executable (stale or missing
+            // values are repaired by enabling it again) and be confirmed before
+            // the one-time pending QuotaQuack Run-entry cleanup runs. OpenUsage
+            // Run entries are never touched.
             #[cfg(target_os = "windows")]
             {
                 use tauri_plugin_autostart::ManagerExt;
@@ -1083,42 +1094,53 @@ pub fn run() {
                 match manager.is_enabled() {
                     Ok(is_enabled) => {
                         if want_autostart {
-                            let outcome = legacy_migration::handoff_start_on_login(
+                            let current_exe = std::env::current_exe().ok();
+                            let expected_exe = current_exe.as_deref();
+                            let new_value_confirmed = || {
+                                expected_exe.is_some_and(autostart_handoff::new_run_value_confirmed)
+                            };
+                            let outcome = autostart_handoff::handoff_start_on_login(
                                 true,
-                                || {
-                                    if is_enabled {
-                                        return true;
+                                is_enabled && new_value_confirmed(),
+                                || match manager.enable() {
+                                    Ok(()) => {
+                                        log::info!("autostart registered");
+                                        true
                                     }
-                                    match manager.enable() {
-                                        Ok(()) => {
-                                            log::info!("autostart registered");
-                                            true
-                                        }
-                                        Err(e) => {
-                                            log::warn!("autostart registration failed: {}", e);
-                                            false
-                                        }
+                                    Err(e) => {
+                                        log::warn!("autostart registration failed: {}", e);
+                                        false
                                     }
                                 },
+                                new_value_confirmed,
                                 || {
-                                    legacy_migration::new_autostart_value_confirmed(
-                                        "QuackQuota",
-                                        "QuackQuota.exe",
+                                    autostart_handoff::cleanup_pending_legacy_autostart(
+                                        &app_data_dir,
                                     )
                                 },
-                                || legacy_migration::remove_legacy_autostart_entries(),
                             );
                             match outcome {
-                                legacy_migration::StartOnLoginHandoff::LegacyCleaned => log::info!(
-                                    "autostart confirmed; legacy start-on-login cleanup attempted"
-                                ),
-                                legacy_migration::StartOnLoginHandoff::RegistrationFailed => log::warn!(
-                                    "autostart not registered; keeping legacy start-on-login entries for retry"
-                                ),
-                                legacy_migration::StartOnLoginHandoff::ConfirmationFailed => log::warn!(
-                                    "autostart Run value not confirmed; keeping legacy start-on-login entries for retry"
-                                ),
-                                legacy_migration::StartOnLoginHandoff::Disabled => {}
+                                autostart_handoff::StartOnLoginHandoff::LegacyCleaned => {
+                                    log::info!(
+                                        "autostart confirmed; pending legacy start-on-login cleanup complete"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::LegacyCleanupPending => {
+                                    log::warn!(
+                                        "autostart confirmed; legacy start-on-login cleanup pending retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::RegistrationFailed => {
+                                    log::warn!(
+                                        "autostart not registered; keeping pending legacy start-on-login cleanup for retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::ConfirmationFailed => {
+                                    log::warn!(
+                                        "autostart Run value not confirmed for this executable; keeping pending legacy cleanup for retry"
+                                    )
+                                }
+                                autostart_handoff::StartOnLoginHandoff::Disabled => {}
                             }
                         } else if is_enabled {
                             match manager.disable() {

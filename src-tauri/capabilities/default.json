@@ -16,6 +16,10 @@
     "core:window:allow-outer-position",
     "opener:default",
     "dialog:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "ms-settings:appsfeatures" }]
+    },
     "store:default",
     "updater:default",
     "process:allow-restart",
