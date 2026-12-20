@@ -100,7 +100,7 @@ function createProps(overrides: Partial<ProviderDetailPageProps> = {}): Provider
   }
 }
 
-const isoFromNow = (ms: number) => new Date(NOW + ms).toISOString()
+const isoFromNow = (ms: number) => new Date(Date.now() + ms).toISOString()
 
 describe("ProviderDetailPage", () => {
   beforeEach(() => {
@@ -127,6 +127,11 @@ describe("ProviderDetailPage", () => {
   })
 
   it("renders primary and weekly windows with pace, reset, chart, more lines, and links", async () => {
+    // The local token chart marks the last point as today when its label
+    // matches the current local date. Pin the clock so the 12/19 point stays
+    // "today" regardless of when the suite runs.
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date(2026, 11, 19, 12, 0, 0))
     const user = userEvent.setup()
     const points = [
       { label: "12/17", value: 1_000, valueLabel: "1K tokens" },
