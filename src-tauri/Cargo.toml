@@ -1,6 +1,6 @@
 [package]
 name = "quackquota"
-version = "0.6.38"
+version = "0.7.0"
 description = "QuackQuota is an unofficial Windows fork of OpenUsage, an AI subscription limit tracker"
 authors = ["mesomya"]
 edition = "2024"
