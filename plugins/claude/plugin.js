@@ -5,17 +5,70 @@
   const PROD_BASE_API_URL = "https://api.anthropic.com"
   const PROD_REFRESH_URL = "https://platform.claude.com/v1/oauth/token"
   const PROD_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+  const CLAUDE_USER_AGENT = "claude-code/2.1.69"
   const NON_PROD_CLIENT_ID = "22422756-60c9-4084-8eb7-27705fd5cf9a"
   const SCOPES =
     "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
+  const VAULT_INACTIVE_REFRESH_HINT = "Switch to this login to refresh"
 
   // Rate-limit state persisted across probe() calls (module scope survives re-invocations).
   const MIN_USAGE_FETCH_INTERVAL_MS = 5 * 60 * 1000  // never poll more than once per 5 min
   const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60 * 1000 // fallback when no Retry-After header
-  let rateLimitedUntilMs = 0  // epoch ms; 0 = not rate-limited
-  let lastUsageFetchMs = 0    // epoch ms of the most-recent API attempt
-  let cachedUsageData = null  // last successful API response body (parsed JSON)
+
+  function createProbeState() {
+    return {
+      rateLimitedUntilMs: 0,  // epoch ms; 0 = not rate-limited
+      lastUsageFetchMs: 0,    // epoch ms of the most-recent API attempt
+      cachedUsageData: null,  // last successful API response body (parsed JSON)
+    }
+  }
+
+  let defaultProbeState = createProbeState()
+  const accountProbeStates = {}
+
+  function getAccount(ctx) {
+    const account = ctx && ctx.account
+    if (!account || typeof account !== "object") return null
+    return account
+  }
+
+  function getProbeState(account) {
+    if (!account || !account.id) return defaultProbeState
+    const key = String(account.id)
+    if (!accountProbeStates[key]) {
+      accountProbeStates[key] = createProbeState()
+    }
+    return accountProbeStates[key]
+  }
+
+  function nonEmptyString(value) {
+    if (typeof value !== "string") return null
+    const trimmed = value.trim()
+    return trimmed || null
+  }
+
+  function compactCredentialsText(oauth) {
+    if (!oauth || typeof oauth !== "object" || Array.isArray(oauth)) return null
+    return JSON.stringify({ claudeAiOauth: Object.assign({}, oauth) })
+  }
+
+  function normalizeIdentityObject(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null
+    const key = nonEmptyString(value.key)
+    if (!key) return null
+    const identity = { key: key }
+    const email = nonEmptyString(value.email)
+    if (email) identity.email = email
+    const organization = nonEmptyString(value.organization)
+    if (organization) identity.organization = organization
+    return identity
+  }
+
+  function getAccountFolderConfigDir(account) {
+    if (!account || account.kind !== "folder") return null
+    return nonEmptyString(account.configDir)
+  }
 
   function utf8DecodeBytes(bytes) {
     // Prefer native TextDecoder when available (QuickJS may not expose it).
@@ -149,16 +202,21 @@
     return lower !== "0" && lower !== "false" && lower !== "no" && lower !== "off"
   }
 
-  function getClaudeHomePath(ctx) {
+  function getClaudeHomePath(ctx, account) {
+    const accountDir = getAccountFolderConfigDir(account)
+    if (accountDir) return accountDir
     return readEnvText(ctx, "CLAUDE_CONFIG_DIR") || DEFAULT_CLAUDE_HOME
   }
 
-  function getClaudeHomeOverride(ctx) {
+  function getClaudeHomeOverride(ctx, account) {
+    if (account) {
+      return getAccountFolderConfigDir(account)
+    }
     return readEnvText(ctx, "CLAUDE_CONFIG_DIR")
   }
 
-  function getClaudeCredentialsPath(ctx) {
-    return getClaudeHomePath(ctx) + "/" + CRED_FILE_NAME
+  function getClaudeCredentialsPath(ctx, account) {
+    return getClaudeHomePath(ctx, account) + "/" + CRED_FILE_NAME
   }
 
   function getOauthConfig(ctx) {
@@ -207,14 +265,15 @@
     return KEYCHAIN_SERVICE_PREFIX + getOauthConfig(ctx).oauthFileSuffix + "-credentials"
   }
 
-  function computeKeychainHashSuffix(ctx) {
+  function computeKeychainHashSuffix(ctx, account) {
     // Mirrors upstream Claude Code (decompiled from the binary):
     //   const suffix = !process.env.CLAUDE_CONFIG_DIR
     //     ? ""
     //     : "-" + sha256(CLAUDE_CONFIG_DIR.normalize("NFC")).slice(0, 8)
     // The hash is ONLY appended when CLAUDE_CONFIG_DIR is explicitly set;
     // when unset, upstream uses the legacy unhashed service name.
-    const explicitConfigDir = readEnvText(ctx, "CLAUDE_CONFIG_DIR")
+    const explicitConfigDir =
+      getAccountFolderConfigDir(account) || readEnvText(ctx, "CLAUDE_CONFIG_DIR")
     if (!explicitConfigDir) return null
     const sha256Hex = ctx.host && ctx.host.crypto && ctx.host.crypto.sha256Hex
     if (typeof sha256Hex !== "function") return null
@@ -228,10 +287,10 @@
     return digest.slice(0, 8)
   }
 
-  function getClaudeKeychainServiceCandidates(ctx) {
+  function getClaudeKeychainServiceCandidates(ctx, account) {
     const base = buildClaudeBaseKeychainService(ctx)
     const candidates = []
-    const hash = computeKeychainHashSuffix(ctx)
+    const hash = computeKeychainHashSuffix(ctx, account)
     if (hash) candidates.push(base + "-" + hash)  // hashed (CLAUDE_CONFIG_DIR set)
     candidates.push(base)                          // legacy / default
     return candidates
@@ -266,8 +325,8 @@
     return null
   }
 
-  function loadFileCredentials(ctx) {
-    const credFile = getClaudeCredentialsPath(ctx)
+  function loadFileCredentials(ctx, account) {
+    const credFile = getClaudeCredentialsPath(ctx, account)
     if (ctx.host.fs.exists(credFile)) {
       try {
         const text = ctx.host.fs.readText(credFile)
@@ -288,9 +347,28 @@
     return null
   }
 
-  function loadKeychainCredentials(ctx) {
+  function loadVaultCredentials(ctx, account, suppressMissingWarn) {
+    const raw =
+      typeof account.credentialsText === "string" ? account.credentialsText : ""
+    const parsed = tryParseCredentialJSON(ctx, raw)
+    if (parsed) {
+      const oauth = parsed.claudeAiOauth
+      if (oauth && oauth.accessToken) {
+        ctx.host.log.info("credentials loaded from account vault")
+        return { oauth, source: "vault", fullData: parsed }
+      }
+    }
+    ctx.host.log.warn("vault account has no valid oauth credentials")
+    if (!suppressMissingWarn) {
+      ctx.host.log.warn("no credentials found")
+    }
+    return null
+  }
+
+  function loadKeychainCredentials(ctx, account) {
+    if (account) return null
     // Iterate hashed-then-legacy service names.
-    for (const service of getClaudeKeychainServiceCandidates(ctx)) {
+    for (const service of getClaudeKeychainServiceCandidates(ctx, account)) {
       const keychainResult = readKeychainCredentialText(ctx, service)
       if (keychainResult && keychainResult.value) {
         const parsed = tryParseCredentialJSON(ctx, keychainResult.value)
@@ -309,13 +387,25 @@
     return null
   }
 
-  function loadStoredCredentials(ctx, suppressMissingWarn) {
+  function loadStoredCredentials(ctx, suppressMissingWarn, account) {
+    if (account) {
+      if (account.kind === "vault") {
+        return loadVaultCredentials(ctx, account, suppressMissingWarn)
+      }
+      const accountFileCredentials = loadFileCredentials(ctx, account)
+      if (accountFileCredentials) return accountFileCredentials
+      if (!suppressMissingWarn) {
+        ctx.host.log.warn("no credentials found")
+      }
+      return null
+    }
+
     // Recent Claude Code versions keep the current macOS session in Keychain and
     // can leave a stale credentials file behind, so Keychain must win when valid.
-    const keychainCredentials = loadKeychainCredentials(ctx)
+    const keychainCredentials = loadKeychainCredentials(ctx, account)
     if (keychainCredentials) return keychainCredentials
 
-    const fileCredentials = loadFileCredentials(ctx)
+    const fileCredentials = loadFileCredentials(ctx, account)
     if (fileCredentials) return fileCredentials
 
     if (!suppressMissingWarn) {
@@ -324,9 +414,16 @@
     return null
   }
 
-  function loadCredentials(ctx) {
+  function loadCredentials(ctx, opts) {
+    const ignoreAccount = !!(opts && opts.ignoreAccount)
+    const suppressMissingWarn = !!(opts && opts.suppressMissingWarn)
+    const account = ignoreAccount ? null : getAccount(ctx)
+    if (account) {
+      return loadStoredCredentials(ctx, false, account)
+    }
+
     const envAccessToken = readEnvText(ctx, "CLAUDE_CODE_OAUTH_TOKEN")
-    const stored = loadStoredCredentials(ctx, !!envAccessToken)
+    const stored = loadStoredCredentials(ctx, suppressMissingWarn || !!envAccessToken, null)
     if (!envAccessToken) {
       return stored
     }
@@ -359,7 +456,7 @@
     const text = JSON.stringify(fullData)
     if (source === "file") {
       try {
-        ctx.host.fs.writeText(getClaudeCredentialsPath(ctx), text)
+        ctx.host.fs.writeText(getClaudeCredentialsPath(ctx, getAccount(ctx)), text)
       } catch (e) {
         ctx.host.log.error("Failed to write Claude credentials file: " + String(e))
       }
@@ -398,6 +495,10 @@
 
   function refreshToken(ctx, creds) {
     const { oauth, source, fullData } = creds
+    if (source === "vault") {
+      ctx.host.log.warn("refresh skipped: saved login cannot refresh its own tokens")
+      return null
+    }
     if (!oauth.refreshToken) {
       ctx.host.log.warn("refresh skipped: no refresh token")
       return null
@@ -420,11 +521,26 @@
       })
 
       if (resp.status === 400 || resp.status === 401) {
-        let errorCode = null
         const body = ctx.util.tryParseJson(resp.bodyText)
-        if (body) errorCode = body.error || body.error_description
-        ctx.host.log.error("refresh failed: status=" + resp.status + " error=" + String(errorCode))
-        if (errorCode === "invalid_grant") {
+        const rawError = body && body.error
+        let errorCode = null
+        let errorDetail =
+          body && body.error_description != null ? String(body.error_description) : null
+        if (typeof rawError === "string") {
+          errorCode = rawError
+        } else if (rawError && typeof rawError === "object") {
+          errorCode = firstNonEmptyString([rawError.type, rawError.code, rawError.error])
+          if (!errorDetail) {
+            errorDetail = firstNonEmptyString([rawError.message, rawError.description])
+          }
+        } else if (rawError != null) {
+          errorCode = String(rawError)
+        }
+        const errorText = ((errorCode || "") + " " + (errorDetail || "")).trim()
+        ctx.host.log.error("refresh failed: status=" + resp.status + " error=" + String(errorCode || errorDetail || "unknown"))
+        const isReused = errorText.indexOf("refresh_token_reused") !== -1
+        const isInvalidGrant = errorCode === "invalid_grant" || errorText.indexOf("invalid_grant") !== -1
+        if (isInvalidGrant || isReused) {
           throw "Session expired. Run `claude` to log in again."
         }
         throw "Token expired. Run `claude` to log in again."
@@ -445,16 +561,20 @@
         return null
       }
 
-      // Update oauth credentials
-      oauth.accessToken = newAccessToken
-      if (body.refresh_token) oauth.refreshToken = body.refresh_token
+      const nextOauth = Object.assign({}, oauth)
+      nextOauth.accessToken = newAccessToken
+      if (body.refresh_token) nextOauth.refreshToken = body.refresh_token
       if (typeof body.expires_in === "number") {
-        oauth.expiresAt = Date.now() + body.expires_in * 1000
+        nextOauth.expiresAt = Date.now() + body.expires_in * 1000
       }
 
-      // Persist updated credentials back to the same source we read from.
-      fullData.claudeAiOauth = oauth
-      saveCredentials(ctx, source, creds.serviceName, fullData)
+      // Persist updated credentials back to the same source we read from before
+      // mutating the in-memory copy.
+      const nextFullData = fullData || {}
+      nextFullData.claudeAiOauth = nextOauth
+      saveCredentials(ctx, source, creds.serviceName, nextFullData)
+      creds.fullData = nextFullData
+      creds.oauth = nextOauth
 
       ctx.host.log.info("refresh succeeded, new token expires in " + (body.expires_in || "unknown") + "s")
       return newAccessToken
@@ -475,7 +595,7 @@
         Accept: "application/json",
         "Content-Type": "application/json",
         "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "claude-code/2.1.69",
+        "User-Agent": CLAUDE_USER_AGENT,
       },
       timeoutMs: 10000,
     })
@@ -749,16 +869,383 @@
     }))
   }
 
+  function firstNonEmptyString(values) {
+    for (let i = 0; i < values.length; i++) {
+      const value = nonEmptyString(values[i])
+      if (value) return value
+    }
+    return null
+  }
+
+  function identityFromProfile(profile) {
+    if (!profile || typeof profile !== "object" || Array.isArray(profile)) return null
+    const account =
+      profile.account && typeof profile.account === "object" && !Array.isArray(profile.account)
+        ? profile.account
+        : null
+    const organization =
+      profile.organization &&
+      typeof profile.organization === "object" &&
+      !Array.isArray(profile.organization)
+        ? profile.organization
+        : null
+
+    const accountUuid = firstNonEmptyString([
+      account && account.uuid,
+      account && account.id,
+      account && account.account_uuid,
+      account && account.account_id,
+      account && account.accountUuid,
+      account && account.accountId,
+      profile.account_uuid,
+      profile.account_id,
+      profile.accountUuid,
+      profile.accountId,
+      profile.sub,
+      profile.user_id,
+      profile.userId,
+      profile.id,
+    ])
+    const orgUuid = firstNonEmptyString([
+      organization && organization.uuid,
+      organization && organization.id,
+      organization && organization.organization_uuid,
+      organization && organization.organization_id,
+      organization && organization.organizationUuid,
+      organization && organization.organizationId,
+      profile.organization_uuid,
+      profile.organization_id,
+      profile.organizationUuid,
+      profile.organizationId,
+      profile.org_id,
+      profile.orgId,
+      profile.org_uuid,
+      profile.orgUuid,
+    ])
+    if (!accountUuid && !orgUuid) return null
+
+    const key =
+      accountUuid && orgUuid ? accountUuid + ":" + orgUuid : accountUuid || orgUuid
+    const email = firstNonEmptyString([
+      account && account.email,
+      account && account.email_address,
+      account && account.emailAddress,
+      profile.email,
+      profile.email_address,
+      profile.emailAddress,
+    ])
+    const organizationName = firstNonEmptyString([
+      organization && organization.name,
+      organization && organization.display_name,
+      organization && organization.displayName,
+      organization && organization.org_name,
+      profile.organization_name,
+      profile.organizationName,
+      profile.org_name,
+      profile.orgName,
+      typeof profile.organization === "string" ? profile.organization : null,
+    ])
+
+    const identity = { key: key }
+    if (email) identity.email = email
+    if (organizationName) identity.organization = organizationName
+    return identity
+  }
+
+  function fetchProfileIdentity(ctx, accessToken) {
+    const oauthConfig = getOauthConfig(ctx)
+    let resp
+    try {
+      resp = ctx.util.request({
+        method: "GET",
+        url: oauthConfig.baseApiUrl + "/api/oauth/profile",
+        headers: {
+          Authorization: "Bearer " + accessToken.trim(),
+          Accept: "application/json",
+          "anthropic-beta": "oauth-2025-04-20",
+          "User-Agent": CLAUDE_USER_AGENT,
+        },
+        timeoutMs: 10000,
+      })
+    } catch (e) {
+      ctx.host.log.warn("profile request failed: " + String(e))
+      return null
+    }
+    if (!resp || !(resp.status >= 200 && resp.status < 300)) {
+      ctx.host.log.warn("profile request failed with status: " + String(resp && resp.status))
+      return null
+    }
+    const body = ctx.util.tryParseJson(resp.bodyText)
+    if (!body) {
+      ctx.host.log.warn("profile response not valid JSON")
+      return null
+    }
+    const identity = identityFromProfile(body)
+    if (!identity) {
+      ctx.host.log.warn("profile response missing account identity")
+      return null
+    }
+    return identity
+  }
+
+  function identityFingerprint(ctx, accessToken) {
+    const crypto = ctx.host && ctx.host.crypto
+    if (!crypto || typeof crypto.sha256Hex !== "function") return null
+    try {
+      return nonEmptyString(crypto.sha256Hex(String(accessToken).trim()))
+    } catch {
+      return null
+    }
+  }
+
+  function getCachedAccountIdentity(ctx, fingerprint) {
+    if (!fingerprint) return null
+    const accounts = ctx.host && ctx.host.accounts
+    if (!accounts || typeof accounts.getCachedIdentity !== "function") return null
+    try {
+      return normalizeIdentityObject(accounts.getCachedIdentity(fingerprint))
+    } catch (e) {
+      ctx.host.log.warn("identity cache read failed: " + String(e))
+      return null
+    }
+  }
+
+  function cacheAccountIdentity(ctx, fingerprint, identity) {
+    if (!fingerprint || !identity) return
+    const accounts = ctx.host && ctx.host.accounts
+    if (!accounts || typeof accounts.cacheIdentity !== "function") return
+    try {
+      accounts.cacheIdentity(fingerprint, identity)
+    } catch (e) {
+      ctx.host.log.warn("identity cache write failed: " + String(e))
+    }
+  }
+
+  function resolveAccountIdentity(ctx, oauth) {
+    const fallback = normalizeIdentityObject(ctx && ctx.account && ctx.account.identity)
+    const accessToken = oauth && nonEmptyString(oauth.accessToken)
+    if (!accessToken) return fallback
+    const accounts = ctx.host && ctx.host.accounts
+    if (!accounts) return fallback
+
+    const fingerprint = identityFingerprint(ctx, accessToken)
+    const cached = getCachedAccountIdentity(ctx, fingerprint)
+    if (cached) return cached
+
+    const identity = fetchProfileIdentity(ctx, accessToken)
+    if (identity) {
+      cacheAccountIdentity(ctx, fingerprint, identity)
+      return identity
+    }
+    return fallback
+  }
+
+  function hasCredentialsFile(ctx, dir) {
+    const credPath = dir + "/" + CRED_FILE_NAME
+    const fs = ctx.host && ctx.host.fs
+    if (!fs) return false
+    try {
+      if (typeof fs.exists === "function" && fs.exists(credPath)) return true
+    } catch {}
+    try {
+      if (typeof fs.readText === "function") {
+        const text = fs.readText(credPath)
+        if (text !== null && text !== undefined && String(text).trim() !== "") return true
+      }
+    } catch {}
+    return false
+  }
+
+  function discoverAccounts(ctx) {
+    const fs = ctx.host && ctx.host.fs
+    if (!fs || typeof fs.listDir !== "function") return []
+    let entries = []
+    try {
+      const listed = fs.listDir("~")
+      if (Array.isArray(listed)) entries = listed
+    } catch (e) {
+      ctx.host.log.warn("account discovery failed: " + String(e))
+      return []
+    }
+    const activeDir = String(
+      readEnvText(ctx, "CLAUDE_CONFIG_DIR") || DEFAULT_CLAUDE_HOME
+    ).replace(/\/+$/, "")
+    const results = []
+    const seen = {}
+    for (let i = 0; i < entries.length; i++) {
+      const name = typeof entries[i] === "string" ? entries[i] : String(entries[i] || "")
+      if (!name || !name.startsWith(".claude")) continue
+      const configDir = "~/" + name
+      if (configDir.replace(/\/+$/, "") === activeDir) continue
+      if (seen[configDir]) continue
+      if (!hasCredentialsFile(ctx, configDir)) continue
+      seen[configDir] = true
+      results.push({ configDir, label: name })
+    }
+    results.sort((a, b) => a.configDir.localeCompare(b.configDir))
+    return results
+  }
+
+  function captureAccount(ctx) {
+    const creds = loadCredentials(ctx, { ignoreAccount: true })
+    if (!creds || !creds.oauth || !nonEmptyString(creds.oauth.accessToken)) {
+      throw "No stored Claude login to save. Sign in with Claude first."
+    }
+    const oauth =
+      (creds.fullData && creds.fullData.claudeAiOauth) || creds.oauth
+    const result = { credentials: compactCredentialsText(oauth) }
+    const identity = resolveAccountIdentity(ctx, oauth)
+    if (identity) result.account = identity
+    return result
+  }
+
+  function validateCredentials(ctx, text) {
+    const parsed = typeof text === "string" ? ctx.util.tryParseJson(text) : null
+    const oauth =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed.claudeAiOauth
+        : null
+    if (
+      !oauth ||
+      typeof oauth !== "object" ||
+      Array.isArray(oauth) ||
+      !nonEmptyString(oauth.accessToken)
+    ) {
+      throw "Paste the Claude .credentials.json contents (claudeAiOauth.accessToken is required)."
+    }
+    return true
+  }
+
+  function exportDefaultCredentials(ctx) {
+    const creds = loadCredentials(ctx, {
+      ignoreAccount: true,
+      suppressMissingWarn: true,
+    })
+    const oauth = creds && creds.oauth
+    if (!oauth || !nonEmptyString(oauth.accessToken)) return null
+    const credentials = compactCredentialsText(oauth)
+    if (!credentials) return null
+    return { credentials: credentials }
+  }
+
+  function credentialsMatchDefault(savedOauth, liveOauth) {
+    if (!savedOauth || !liveOauth) return false
+    const savedRefresh = nonEmptyString(savedOauth.refreshToken)
+    const liveRefresh = nonEmptyString(liveOauth.refreshToken)
+    if (savedRefresh && liveRefresh) {
+      return savedRefresh === liveRefresh
+    }
+    const savedAccess = nonEmptyString(savedOauth.accessToken)
+    const liveAccess = nonEmptyString(liveOauth.accessToken)
+    return !!(savedAccess && liveAccess && savedAccess === liveAccess)
+  }
+
+  function syncMatchingVaultCredentials(ctx, account, oauth) {
+    if (!account || !account.id || !oauth || !nonEmptyString(oauth.accessToken)) return
+    const accounts = ctx.host && ctx.host.accounts
+    if (!accounts || typeof accounts.writeSecret !== "function") {
+      ctx.host.log.warn("cannot update saved Claude login: account secret storage is unavailable")
+      return
+    }
+    const text = compactCredentialsText(oauth)
+    if (!text) return
+    try {
+      accounts.writeSecret(account.id, text)
+    } catch (e) {
+      ctx.host.log.warn("failed to update saved Claude login from current login: " + String(e))
+    }
+  }
+
+  function isOauthTokenExpired(oauth, nowMs) {
+    if (!oauth) return false
+    const expiresAt = oauth.expiresAt
+    return typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt <= nowMs
+  }
+
+  function planFromOauth(ctx, oauth) {
+    if (!oauth || !oauth.subscriptionType) return null
+    const basePlan = ctx.fmt.planLabel(oauth.subscriptionType)
+    if (!basePlan) return null
+    let tierSuffix = ""
+    const rlt = String(oauth.rateLimitTier || "")
+    const tierMatch = rlt.match(/(\d+)x/)
+    if (tierMatch) {
+      tierSuffix = " " + tierMatch[1] + "x"
+    }
+    return basePlan + tierSuffix
+  }
+
+  function inactiveVaultHintResult(ctx, oauth) {
+    const result = {
+      plan: planFromOauth(ctx, oauth),
+      lines: [
+        ctx.line.badge({ label: "Status", text: VAULT_INACTIVE_REFRESH_HINT }),
+      ],
+    }
+    const identity = normalizeIdentityObject(ctx && ctx.account && ctx.account.identity)
+    if (identity) result.account = identity
+    return result
+  }
+
+  function loadProbeCredentials(ctx, account) {
+    if (!account || account.kind !== "vault") {
+      return { creds: loadCredentials(ctx), inactiveVault: false, matchingVault: null }
+    }
+    const savedCreds = loadVaultCredentials(ctx, account, false)
+    const liveCreds = loadCredentials(ctx, {
+      ignoreAccount: true,
+      suppressMissingWarn: true,
+    })
+    const savedOauth = savedCreds && savedCreds.oauth
+    const liveOauth = liveCreds && liveCreds.oauth
+    const matching =
+      account.matchesDefault === true ||
+      (!!savedOauth && !!liveOauth && credentialsMatchDefault(savedOauth, liveOauth))
+    if (!matching || !liveCreds || !liveOauth) {
+      return { creds: savedCreds, inactiveVault: true, matchingVault: null }
+    }
+    return {
+      creds: liveCreds,
+      inactiveVault: false,
+      matchingVault: { liveCreds: liveCreds },
+    }
+  }
+
   function probe(ctx) {
-    const creds = loadCredentials(ctx)
+    const account = getAccount(ctx)
+    const selection = loadProbeCredentials(ctx, account)
+    const creds = selection.creds
     if (!creds || !creds.oauth || !creds.oauth.accessToken || !creds.oauth.accessToken.trim()) {
       ctx.host.log.error("probe failed: not logged in")
       throw "Not logged in. Run `claude` to authenticate."
     }
+    try {
+      return probeWithCredentials(
+        ctx,
+        account,
+        creds,
+        selection.inactiveVault
+      )
+    } finally {
+      if (selection.matchingVault && selection.matchingVault.liveCreds) {
+        syncMatchingVaultCredentials(
+          ctx,
+          account,
+          selection.matchingVault.liveCreds.oauth
+        )
+      }
+    }
+  }
 
+  function probeWithCredentials(ctx, account, creds, inactiveVault) {
     const nowMs = Date.now()
+    if (inactiveVault && isOauthTokenExpired(creds.oauth, nowMs)) {
+      ctx.host.log.info("saved login token expired; switch to this login to refresh")
+      return inactiveVaultHintResult(ctx, creds.oauth)
+    }
+    const state = getProbeState(account)
     let accessToken = creds.oauth.accessToken
-    const homePath = getClaudeHomeOverride(ctx)
+    const homePath = getClaudeHomeOverride(ctx, account)
     const canFetchLiveUsage = hasProfileScope(creds)
 
     let data = null
@@ -766,31 +1253,37 @@
     let rateLimited = false
     let retryAfterSeconds = null
     if (canFetchLiveUsage) {
-      if (nowMs < rateLimitedUntilMs) {
+      if (nowMs < state.rateLimitedUntilMs) {
         // Still within a rate-limit window from a previous probe call — skip the
         // API request entirely and surface the remaining wait time to the user.
         rateLimited = true
-        retryAfterSeconds = Math.ceil((rateLimitedUntilMs - nowMs) / 1000)
-        data = cachedUsageData
+        retryAfterSeconds = Math.ceil((state.rateLimitedUntilMs - nowMs) / 1000)
+        data = state.cachedUsageData
         ctx.host.log.info("usage fetch skipped: rate-limited for " + retryAfterSeconds + "s more")
       } else {
         // Rate-limit window has expired (or was never set).  Check whether we were
         // previously rate-limited so we can bypass the min-interval guard: a short
         // Retry-After (< 5 min) must not be swallowed by the normal poll throttle.
-        const wasRateLimited = rateLimitedUntilMs > 0
-        rateLimitedUntilMs = 0
+        const prevState = inactiveVault
+          ? {
+              rateLimitedUntilMs: state.rateLimitedUntilMs,
+              lastUsageFetchMs: state.lastUsageFetchMs,
+            }
+          : null
+        const wasRateLimited = state.rateLimitedUntilMs > 0
+        state.rateLimitedUntilMs = 0
 
-        if (!wasRateLimited && nowMs - lastUsageFetchMs < MIN_USAGE_FETCH_INTERVAL_MS) {
+        if (!wasRateLimited && nowMs - state.lastUsageFetchMs < MIN_USAGE_FETCH_INTERVAL_MS) {
           // Polled too recently in normal operation — reuse last cached response.
-          data = cachedUsageData
+          data = state.cachedUsageData
           ctx.host.log.info(
             "usage fetch skipped: last fetch was " +
-            Math.round((nowMs - lastUsageFetchMs) / 1000) + "s ago (min interval " +
+            Math.round((nowMs - state.lastUsageFetchMs) / 1000) + "s ago (min interval " +
             MIN_USAGE_FETCH_INTERVAL_MS / 1000 + "s)"
           )
         } else {
         // Proactively refresh if token is expired or about to expire
-        if (needsRefresh(ctx, creds.oauth, nowMs)) {
+        if (!inactiveVault && needsRefresh(ctx, creds.oauth, nowMs)) {
           ctx.host.log.info("token needs refresh (expired or expiring soon)")
           const refreshed = refreshToken(ctx, creds)
           if (refreshed) {
@@ -800,7 +1293,7 @@
           }
         }
 
-        lastUsageFetchMs = nowMs
+        state.lastUsageFetchMs = nowMs
         let resp
         let didRefresh = false
         try {
@@ -817,18 +1310,33 @@
               }
             },
             refresh: () => {
+              if (inactiveVault) {
+                // Saved logins must never refresh their own tokens. Abort here;
+                // the auth failure is normalized to the switch-login hint below.
+                return null
+              }
               ctx.host.log.info("usage returned 401, attempting refresh")
               didRefresh = true
               return refreshToken(ctx, creds)
             },
           })
         } catch (e) {
+          if (prevState) {
+            state.rateLimitedUntilMs = prevState.rateLimitedUntilMs
+            state.lastUsageFetchMs = prevState.lastUsageFetchMs
+          }
           if (typeof e === "string") throw e
           ctx.host.log.error("usage request failed: " + String(e))
           throw "Usage request failed. Check your connection."
         }
 
         if (ctx.util.isAuthStatus(resp.status)) {
+          if (inactiveVault) {
+            state.rateLimitedUntilMs = prevState.rateLimitedUntilMs
+            state.lastUsageFetchMs = prevState.lastUsageFetchMs
+            ctx.host.log.info("saved login token rejected; switch to this login to refresh")
+            return inactiveVaultHintResult(ctx, creds.oauth)
+          }
           ctx.host.log.error("usage returned auth error after all retries: status=" + resp.status)
           throw "Token expired. Run `claude` to log in again."
         }
@@ -839,8 +1347,8 @@
           const backoffMs = retryAfterSeconds !== null
             ? retryAfterSeconds * 1000
             : DEFAULT_RATE_LIMIT_BACKOFF_MS
-          rateLimitedUntilMs = nowMs + backoffMs
-          data = cachedUsageData
+          state.rateLimitedUntilMs = nowMs + backoffMs
+          data = state.cachedUsageData
           ctx.host.log.warn(
             "usage rate limited (429), backing off for " +
             Math.round(backoffMs / 1000) + "s"
@@ -854,8 +1362,8 @@
           if (data === null) {
             throw "Usage response invalid. Try again later."
           }
-          cachedUsageData = data
-          rateLimitedUntilMs = 0
+          state.cachedUsageData = data
+          state.rateLimitedUntilMs = 0
         }
         } // end fetch else-branch
       }
@@ -863,19 +1371,7 @@
       ctx.host.log.info("skipping live usage fetch for inference-only token")
     }
 
-    let plan = null
-    if (creds.oauth.subscriptionType) {
-      const basePlan = ctx.fmt.planLabel(creds.oauth.subscriptionType)
-      if (basePlan) {
-        let tierSuffix = ""
-        const rlt = String(creds.oauth.rateLimitTier || "")
-        const tierMatch = rlt.match(/(\d+)x/)
-        if (tierMatch) {
-          tierSuffix = " " + tierMatch[1] + "x"
-        }
-        plan = basePlan + tierSuffix
-      }
-    }
+    const plan = planFromOauth(ctx, creds.oauth)
 
     if (data) {
       if (data.five_hour && typeof data.five_hour.utilization === "number") {
@@ -935,7 +1431,10 @@
       }
     }
 
-    const usageResult = queryTokenUsage(ctx, homePath)
+    const usageResult =
+      account && account.kind === "vault" && inactiveVault
+        ? { status: "runner_failed", data: null }
+        : queryTokenUsage(ctx, homePath)
     if (usageResult.status === "ok") {
       const usage = usageResult.data
       const now = new Date()
@@ -1002,16 +1501,29 @@
       lines.push(ctx.line.badge({ label: "Status", text: "No usage data", color: "#a3a3a3" }))
     }
 
+    const identity = resolveAccountIdentity(ctx, creds.oauth)
+    if (identity) {
+      return { plan: plan, lines: lines, account: identity }
+    }
     return { plan: plan, lines: lines }
   }
 
   // _resetState is a testing hook — resets module-scope rate-limit state between tests.
   // The production host never calls this.
   function _resetState() {
-    rateLimitedUntilMs = 0
-    lastUsageFetchMs = 0
-    cachedUsageData = null
+    defaultProbeState = createProbeState()
+    for (const key of Object.keys(accountProbeStates)) {
+      delete accountProbeStates[key]
+    }
   }
 
-  globalThis.__openusage_plugin = { id: "claude", probe, _resetState }
+  globalThis.__openusage_plugin = {
+    id: "claude",
+    probe,
+    discoverAccounts,
+    captureAccount,
+    validateCredentials,
+    exportDefaultCredentials,
+    _resetState,
+  }
 })()

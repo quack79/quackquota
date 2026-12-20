@@ -2055,4 +2055,53 @@ describe("claude plugin", () => {
       }
     })
   })
+
+  it("reads the macOS current-user keychain service when platform is macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    ctx.host.fs.exists = () => false
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockReturnValue(
+      JSON.stringify({ claudeAiOauth: { accessToken: "mac-token", subscriptionType: "pro" } })
+    )
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({
+        five_hour: { utilization: 10, resets_at: "2099-01-01T00:00:00.000Z" },
+      }),
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Pro")
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).toHaveBeenCalledWith(
+      "Claude Code-credentials"
+    )
+  })
+
+  it("reads ~/.claude/.credentials.json on macOS when keychain misses", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    ctx.host.fs.writeText(
+      "~/.claude/.credentials.json",
+      JSON.stringify({ claudeAiOauth: { accessToken: "mac-file-token", subscriptionType: "pro" } })
+    )
+    ctx.host.keychain.readGenericPasswordForCurrentUser.mockImplementation(() => {
+      throw new Error("not found")
+    })
+    ctx.host.keychain.readGenericPassword.mockImplementation(() => {
+      throw new Error("not found")
+    })
+    ctx.host.http.request.mockImplementation((opts) => {
+      expect(opts.headers.Authorization).toBe("Bearer mac-file-token")
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          five_hour: { utilization: 25, resets_at: "2099-01-01T00:00:00.000Z" },
+        }),
+      }
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.lines.find((line) => line.label === "Session").used).toBe(25)
+    expect(ctx.host.fs.exists("~/.claude/.credentials.json")).toBe(true)
+  })
 })

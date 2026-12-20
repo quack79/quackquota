@@ -212,10 +212,97 @@ describe("useSettingsPluginActions", () => {
     act(() => {
       result.current.handleReorder(["a"])
       result.current.handleToggle("a")
+      result.current.handleSetEnabled(["a"])
     })
 
     expect(setPluginSettings).not.toHaveBeenCalled()
     expect(savePluginSettingsMock).not.toHaveBeenCalled()
+  })
+
+  it("sets enabled ids, starts newly enabled probes once, and saves once", () => {
+    const setPluginSettings = vi.fn()
+    const setLoadingForPlugins = vi.fn()
+    const startBatch = vi.fn().mockResolvedValue(["a", "c"])
+    const scheduleTrayIconUpdate = vi.fn()
+
+    const { result } = renderHook(() =>
+      useSettingsPluginActions({
+        pluginSettings: { order: ["a", "b", "c"], disabled: ["a", "c"] },
+        setPluginSettings,
+        setLoadingForPlugins,
+        setErrorForPlugins: vi.fn(),
+        startBatch,
+        scheduleTrayIconUpdate,
+      })
+    )
+
+    act(() => {
+      result.current.handleSetEnabled(["a", "c"])
+    })
+
+    expect(setLoadingForPlugins).toHaveBeenCalledTimes(1)
+    expect(setLoadingForPlugins).toHaveBeenCalledWith(["a", "c"])
+    expect(startBatch).toHaveBeenCalledTimes(1)
+    expect(startBatch).toHaveBeenCalledWith(["a", "c"])
+    expect(setPluginSettings).toHaveBeenCalledTimes(1)
+    expect(setPluginSettings).toHaveBeenCalledWith({ order: ["a", "b", "c"], disabled: ["b"] })
+    expect(scheduleTrayIconUpdate).toHaveBeenCalledWith("settings", 2000)
+    expect(savePluginSettingsMock).toHaveBeenCalledTimes(1)
+    expect(savePluginSettingsMock).toHaveBeenCalledWith({ order: ["a", "b", "c"], disabled: ["b"] })
+  })
+
+  it("does not start probes when set-enabled only disables providers", () => {
+    const setPluginSettings = vi.fn()
+    const setLoadingForPlugins = vi.fn()
+    const startBatch = vi.fn()
+
+    const { result } = renderHook(() =>
+      useSettingsPluginActions({
+        pluginSettings: { order: ["a", "b"], disabled: [] },
+        setPluginSettings,
+        setLoadingForPlugins,
+        setErrorForPlugins: vi.fn(),
+        startBatch,
+        scheduleTrayIconUpdate: vi.fn(),
+      })
+    )
+
+    act(() => {
+      result.current.handleSetEnabled([])
+    })
+
+    expect(setLoadingForPlugins).not.toHaveBeenCalled()
+    expect(startBatch).not.toHaveBeenCalled()
+    expect(setPluginSettings).toHaveBeenCalledWith({ order: ["a", "b"], disabled: ["a", "b"] })
+    expect(savePluginSettingsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports probe start failures for newly enabled providers", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const setErrorForPlugins = vi.fn()
+    const startError = new Error("probe failed")
+
+    const { result } = renderHook(() =>
+      useSettingsPluginActions({
+        pluginSettings: { order: ["a", "b"], disabled: ["b"] },
+        setPluginSettings: vi.fn(),
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins,
+        startBatch: vi.fn().mockRejectedValueOnce(startError),
+        scheduleTrayIconUpdate: vi.fn(),
+      })
+    )
+
+    act(() => {
+      result.current.handleSetEnabled(["b"])
+    })
+
+    await waitFor(() => {
+      expect(setErrorForPlugins).toHaveBeenCalledWith(["b"], "Failed to start probe")
+      expect(errorSpy).toHaveBeenCalledWith("Failed to start probe for enabled plugin:", startError)
+    })
+
+    errorSpy.mockRestore()
   })
 
   it("logs errors when enabling probe start fails", async () => {

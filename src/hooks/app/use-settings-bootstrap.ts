@@ -1,11 +1,11 @@
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
   disable as disableAutostart,
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart"
-import type { CachedUsageSnapshot, PluginMeta } from "@/lib/plugin-types"
+import type { CachedUsageSnapshot, PluginMeta, ProviderAccount } from "@/lib/plugin-types"
 import {
   arePluginSettingsEqual,
   DEFAULT_AUTO_UPDATE_INTERVAL,
@@ -14,6 +14,7 @@ import {
   DEFAULT_MENUBAR_ICON_STYLE,
   DEFAULT_MENUBAR_METRIC,
   DEFAULT_RESET_TIMER_DISPLAY_MODE,
+  DEFAULT_ROW_DENSITY,
   DEFAULT_START_ON_LOGIN,
   DEFAULT_THEME_MODE,
   DEFAULT_TIME_FORMAT_MODE,
@@ -27,6 +28,7 @@ import {
   migrateWindsurfToDevin,
   loadPluginSettings,
   loadResetTimerDisplayMode,
+  loadRowDensity,
   loadStartOnLogin,
   loadThemeMode,
   loadTimeFormatMode,
@@ -39,6 +41,7 @@ import {
   type MenubarMetric,
   type PluginSettings,
   type ResetTimerDisplayMode,
+  type RowDensity,
   type ThemeMode,
   type TimeFormatMode,
 } from "@/lib/settings"
@@ -46,9 +49,11 @@ import {
 type UseSettingsBootstrapArgs = {
   setPluginSettings: (value: PluginSettings | null) => void
   setPluginsMeta: (value: PluginMeta[]) => void
+  setAccounts?: (value: ProviderAccount[]) => void
   setAutoUpdateInterval: (value: AutoUpdateIntervalMinutes) => void
   setThemeMode: (value: ThemeMode) => void
   setDisplayMode: (value: DisplayMode) => void
+  setRowDensity: (value: RowDensity) => void
   setResetTimerDisplayMode: (value: ResetTimerDisplayMode) => void
   setTimeFormatMode: (value: TimeFormatMode) => void
   setGlobalShortcut: (value: GlobalShortcut) => void
@@ -64,9 +69,11 @@ type UseSettingsBootstrapArgs = {
 export function useSettingsBootstrap({
   setPluginSettings,
   setPluginsMeta,
+  setAccounts,
   setAutoUpdateInterval,
   setThemeMode,
   setDisplayMode,
+  setRowDensity,
   setResetTimerDisplayMode,
   setTimeFormatMode,
   setGlobalShortcut,
@@ -78,17 +85,26 @@ export function useSettingsBootstrap({
   startBatch,
   hydrateFromCache,
 }: UseSettingsBootstrapArgs) {
-  const applyStartOnLogin = useCallback(async (value: boolean) => {
-    if (!isTauri()) return
-    const currentlyEnabled = await isAutostartEnabled()
-    if (currentlyEnabled === value) return
+  const autostartQueueRef = useRef<Promise<void>>(Promise.resolve())
 
-    if (value) {
-      await enableAutostart()
-      return
+  // Serialize login-item changes: check-then-apply must not overlap, or a
+  // quick On -> Off can read stale state and leave the login item behind.
+  const applyStartOnLogin = useCallback((value: boolean) => {
+    if (!isTauri()) return Promise.resolve()
+    const run = async () => {
+      const currentlyEnabled = await isAutostartEnabled()
+      if (currentlyEnabled === value) return
+
+      if (value) {
+        await enableAutostart()
+        return
+      }
+
+      await disableAutostart()
     }
-
-    await disableAutostart()
+    const task = autostartQueueRef.current.then(run)
+    autostartQueueRef.current = task.catch(() => {})
+    return task
   }, [])
 
   useEffect(() => {
@@ -99,6 +115,16 @@ export function useSettingsBootstrap({
         const availablePlugins = await invoke<PluginMeta[]>("list_plugins")
         if (!isMounted) return
         setPluginsMeta(availablePlugins)
+
+        let loadedAccounts: ProviderAccount[] = []
+        try {
+          const accounts = await invoke<ProviderAccount[]>("list_accounts")
+          loadedAccounts = Array.isArray(accounts) ? accounts : []
+        } catch (error) {
+          console.error("Failed to load accounts:", error)
+        }
+        if (!isMounted) return
+        setAccounts?.(loadedAccounts)
 
         const storedSettings = await loadPluginSettings()
         const migratedSettings = migrateWindsurfToDevin(storedSettings)
@@ -128,6 +154,13 @@ export function useSettingsBootstrap({
           console.error("Failed to load display mode:", error)
         }
 
+        let storedRowDensity = DEFAULT_ROW_DENSITY
+        try {
+          storedRowDensity = await loadRowDensity()
+        } catch (error) {
+          console.error("Failed to load row density:", error)
+        }
+
         let storedResetTimerDisplayMode = DEFAULT_RESET_TIMER_DISPLAY_MODE
         try {
           storedResetTimerDisplayMode = await loadResetTimerDisplayMode()
@@ -150,16 +183,20 @@ export function useSettingsBootstrap({
         }
 
         let storedStartOnLogin = DEFAULT_START_ON_LOGIN
+        let startOnLoginLoaded = true
         try {
           storedStartOnLogin = await loadStartOnLogin()
         } catch (error) {
+          startOnLoginLoaded = false
           console.error("Failed to load start on login:", error)
         }
 
-        try {
-          await applyStartOnLogin(storedStartOnLogin)
-        } catch (error) {
-          console.error("Failed to apply start on login setting:", error)
+        if (startOnLoginLoaded) {
+          try {
+            await applyStartOnLogin(storedStartOnLogin)
+          } catch (error) {
+            console.error("Failed to apply start on login setting:", error)
+          }
         }
         try {
           await migrateLegacyTraySettings()
@@ -186,6 +223,7 @@ export function useSettingsBootstrap({
           setAutoUpdateInterval(storedInterval)
           setThemeMode(storedThemeMode)
           setDisplayMode(storedDisplayMode)
+          setRowDensity(storedRowDensity)
           setResetTimerDisplayMode(storedResetTimerDisplayMode)
           setTimeFormatMode(storedTimeFormatMode)
           setGlobalShortcut(storedGlobalShortcut)
@@ -204,7 +242,18 @@ export function useSettingsBootstrap({
           }
 
           const enabledIds = getEnabledPluginIds(normalized)
-          setLoadingForPlugins(enabledIds)
+          const enabledProviderIds = new Set(enabledIds)
+          const enabledAccountIds = loadedAccounts
+            .filter(
+              (account) =>
+                account.kind !== "default" &&
+                account.matchesDefault !== true &&
+                account.enabled !== false &&
+                enabledProviderIds.has(account.providerId)
+            )
+            .map((account) => account.id)
+          const loadingIds = [...enabledIds, ...enabledAccountIds]
+          setLoadingForPlugins(loadingIds)
           try {
             await startBatch(enabledIds)
           } catch (error) {
@@ -233,8 +282,10 @@ export function useSettingsBootstrap({
     setLoadingForPlugins,
     setMenubarIconStyle,
     setMenubarMetric,
+    setRowDensity,
     migrateWindsurfToDevin,
     migrateLegacyTraySettings,
+    setAccounts,
     setPluginSettings,
     setPluginsMeta,
     setResetTimerDisplayMode,

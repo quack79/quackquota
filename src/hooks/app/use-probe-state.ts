@@ -6,6 +6,10 @@ type UseProbeStateArgs = {
   onProbeResult?: () => void
 }
 
+function outputKey(output: Pick<PluginOutput, "providerId" | "accountId">): string {
+  return output.accountId ?? output.providerId
+}
+
 export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
   const [pluginStates, setPluginStates] = useState<Record<string, PluginState>>({})
 
@@ -88,17 +92,24 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
       updatePluginStates((prev) => {
         const next = { ...prev }
         for (const snap of snapshots) {
-          const existing = prev[snap.providerId]
+          const key = snap.accountId ?? snap.providerId
+          const existing = prev[key]
           if (existing?.data || existing?.loading) continue
           const fetchedMs = Date.parse(snap.fetchedAt)
-          next[snap.providerId] = {
-            data: {
-              providerId: snap.providerId,
-              displayName: snap.displayName,
-              plan: snap.plan,
-              lines: snap.lines,
-              iconUrl: "",
-            },
+          const data: PluginOutput = {
+            providerId: snap.providerId,
+            displayName: snap.displayName,
+            plan: snap.plan,
+            lines: snap.lines,
+            iconUrl: "",
+            ...(snap.accountId !== undefined ? { accountId: snap.accountId } : {}),
+            ...(snap.accountLabel !== undefined ? { accountLabel: snap.accountLabel } : {}),
+            ...(snap.accountIdentity !== undefined
+              ? { accountIdentity: snap.accountIdentity }
+              : {}),
+          }
+          next[key] = {
+            data,
             loading: false,
             error: null,
             lastManualRefreshAt: existing?.lastManualRefreshAt ?? null,
@@ -113,18 +124,19 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
 
   const handleProbeResult = useCallback(
     (output: PluginOutput) => {
+      const key = outputKey(output)
       const errorMessage = getErrorMessage(output)
-      const isManual = manualRefreshIdsRef.current.has(output.providerId)
+      const isManual = manualRefreshIdsRef.current.has(key)
       if (isManual) {
-        manualRefreshIdsRef.current.delete(output.providerId)
+        manualRefreshIdsRef.current.delete(key)
       }
 
       const now = Date.now()
       updatePluginStates((prev) => {
-        const existing = prev[output.providerId]
+        const existing = prev[key]
         return {
           ...prev,
-          [output.providerId]: {
+          [key]: {
             data: errorMessage ? (existing?.data ?? null) : output,
             loading: false,
             error: errorMessage,

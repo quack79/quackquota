@@ -448,4 +448,62 @@ describe("devin plugin", () => {
     expect(urls.every((url) => url.includes("exa.seat_management_pb.SeatManagementService"))).toBe(true)
     expect(urls.some((url) => url.includes("127.0.0.1"))).toBe(false)
   })
+
+  it("uses the macOS CLI credentials path and Devin app state db", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Max")
+    expect(ctx.host.fs.exists(CREDENTIALS_PATH)).toBe(true)
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+
+    const appCtx = makeCtx()
+    appCtx.app.platform = "macos"
+    mockAppAuth(appCtx)
+    appCtx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+    const appPlugin = await loadPlugin()
+    appPlugin.probe(appCtx)
+    expect(appCtx.host.sqlite.query.mock.calls[0][0]).toBe(STATE_DB)
+    expect(appCtx.host.sqlite.query.mock.calls[0][0]).not.toBe(NEXT_STATE_DB)
+  })
+
+  it("uses the Windows AppData paths when platform is windows", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const winCredentials = "~/AppData/Roaming/devin/credentials.toml"
+    const winStateDb = "~/AppData/Roaming/Devin/User/globalStorage/state.vscdb"
+    ctx.host.fs.writeText(winCredentials, makeCredentialsToml())
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Max")
+    expect(ctx.host.fs.exists(winCredentials)).toBe(true)
+    expect(ctx.host.fs.exists(CREDENTIALS_PATH)).toBe(false)
+
+    const appCtx = makeCtx()
+    appCtx.app.platform = "windows"
+    appCtx.host.sqlite.query.mockImplementation((db, sql) => {
+      expect(String(sql)).toContain("windsurfAuthStatus")
+      return db === winStateDb ? makeAuthStatus() : "[]"
+    })
+    appCtx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify(makeQuotaResponse()),
+    })
+    const appPlugin = await loadPlugin()
+    appPlugin.probe(appCtx)
+    expect(appCtx.host.sqlite.query.mock.calls[0][0]).toBe(winStateDb)
+  })
 })

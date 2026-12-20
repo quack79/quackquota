@@ -6,7 +6,12 @@ vi.mock("@tauri-apps/api/image", () => ({
   },
 }))
 
-import { getTrayIconSizePx, makeTrayBarsSvg, renderTrayBarsIcon } from "@/lib/tray-bars-icon"
+import {
+  getTrayIconSizePx,
+  makeTrayBarsSvg,
+  renderTrayBarsIcon,
+  renderTrayTemplateIcon,
+} from "@/lib/tray-bars-icon"
 
 describe("tray-bars-icon", () => {
   it("getTrayIconSizePx renders 18px at 1x and 36px at 2x", () => {
@@ -176,6 +181,9 @@ describe("tray-bars-icon", () => {
         sizePx: 18,
       })
       expect(img).toBeTruthy()
+
+      const template = await renderTrayTemplateIcon(18)
+      expect(template).toBeTruthy()
     } finally {
       window.Image = originalImage
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

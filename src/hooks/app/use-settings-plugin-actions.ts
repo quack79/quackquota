@@ -88,8 +88,43 @@ export function useSettingsPluginActions({
     startBatch,
   ])
 
+  const handleSetEnabled = useCallback((enabledIds: string[]) => {
+    if (!pluginSettings) return
+    const order = pluginSettings.order ?? []
+    const enabledSet = new Set(enabledIds)
+    const disabled = order.filter((id) => !enabledSet.has(id))
+    const previouslyDisabled = new Set(pluginSettings.disabled)
+    const newlyEnabled = enabledIds.filter((id) => previouslyDisabled.has(id))
+
+    if (newlyEnabled.length > 0) {
+      setLoadingForPlugins(newlyEnabled)
+      startBatch(newlyEnabled).catch((error) => {
+        console.error("Failed to start probe for enabled plugin:", error)
+        setErrorForPlugins(newlyEnabled, "Failed to start probe")
+      })
+    }
+
+    const nextSettings: PluginSettings = {
+      ...pluginSettings,
+      disabled,
+    }
+    setPluginSettings(nextSettings)
+    scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
+    void savePluginSettings(nextSettings).catch((error) => {
+      console.error("Failed to save plugin toggle:", error)
+    })
+  }, [
+    pluginSettings,
+    scheduleTrayIconUpdate,
+    setErrorForPlugins,
+    setLoadingForPlugins,
+    setPluginSettings,
+    startBatch,
+  ])
+
   return {
     handleReorder,
     handleToggle,
+    handleSetEnabled,
   }
 }

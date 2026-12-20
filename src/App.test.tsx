@@ -1,5 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { ReactNode } from "react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 
@@ -34,6 +33,7 @@ const state = vi.hoisted(() => ({
   autostartDisableMock: vi.fn(),
   autostartIsEnabledMock: vi.fn(),
   renderTrayBarsIconMock: vi.fn(),
+  renderTrayTemplateIconMock: vi.fn(),
   probeHandlers: null as null | { onResult: (output: any) => void; onBatchComplete: () => void },
   trayGetByIdMock: vi.fn(),
   traySetIconMock: vi.fn(),
@@ -41,10 +41,6 @@ const state = vi.hoisted(() => ({
   traySetTitleMock: vi.fn(),
   traySetTooltipMock: vi.fn(),
   resolveResourceMock: vi.fn(),
-}))
-
-const dndState = vi.hoisted(() => ({
-  latestOnDragEnd: null as null | ((event: any) => void),
 }))
 
 const updaterState = vi.hoisted(() => ({
@@ -63,53 +59,6 @@ const eventState = vi.hoisted(() => {
   }
 })
 
-const menuState = vi.hoisted(() => ({
-  iconMenuItemConfigs: [] as Array<{ id: string; action?: () => void; enabled?: boolean; icon?: unknown }>,
-  iconMenuItemNewMock: vi.fn(),
-  iconMenuItemCloseMock: vi.fn(async () => undefined),
-  predefinedMenuItemNewMock: vi.fn(),
-  predefinedMenuItemCloseMock: vi.fn(async () => undefined),
-  menuNewMock: vi.fn(),
-  menuPopupMock: vi.fn(async () => undefined),
-  menuCloseMock: vi.fn(async () => undefined),
-}))
-
-vi.mock("@dnd-kit/core", () => ({
-  DndContext: ({ children, onDragEnd }: { children: ReactNode; onDragEnd?: (event: any) => void }) => {
-    dndState.latestOnDragEnd = onDragEnd ?? null
-    return <div>{children}</div>
-  },
-  closestCenter: vi.fn(),
-  PointerSensor: class {},
-  KeyboardSensor: class {},
-  useSensor: vi.fn((_sensor: any, options?: any) => ({ sensor: _sensor, options })),
-  useSensors: vi.fn((...sensors: any[]) => sensors),
-}))
-
-vi.mock("@dnd-kit/sortable", () => ({
-  arrayMove: (items: any[], from: number, to: number) => {
-    const next = [...items]
-    const [moved] = next.splice(from, 1)
-    next.splice(to, 0, moved)
-    return next
-  },
-  SortableContext: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  sortableKeyboardCoordinates: vi.fn(),
-  useSortable: () => ({
-    attributes: {},
-    listeners: {},
-    setNodeRef: vi.fn(),
-    transform: null,
-    transition: undefined,
-    isDragging: false,
-  }),
-  verticalListSortingStrategy: vi.fn(),
-}))
-
-vi.mock("@dnd-kit/utilities", () => ({
-  CSS: { Transform: { toString: () => "" } },
-}))
-
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: state.invokeMock,
   isTauri: state.isTauriMock,
@@ -117,47 +66,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: eventState.listenMock,
-}))
-
-vi.mock("@tauri-apps/api/menu", () => ({
-  IconMenuItem: {
-    new: async (config: { id: string; action?: () => void }) => {
-      menuState.iconMenuItemConfigs.push(config)
-      menuState.iconMenuItemNewMock(config)
-      return {
-        ...config,
-        close: menuState.iconMenuItemCloseMock,
-      }
-    },
-  },
-  MenuItem: {
-    new: async (config: { id: string; action?: () => void }) => {
-      menuState.iconMenuItemConfigs.push(config)
-      menuState.iconMenuItemNewMock(config)
-      return {
-        ...config,
-        close: menuState.iconMenuItemCloseMock,
-      }
-    },
-  },
-  PredefinedMenuItem: {
-    new: async (config: unknown) => {
-      menuState.predefinedMenuItemNewMock(config)
-      return {
-        ...((typeof config === "object" && config !== null ? config : {}) as Record<string, unknown>),
-        close: menuState.predefinedMenuItemCloseMock,
-      }
-    },
-  },
-  Menu: {
-    new: async (config: unknown) => {
-      menuState.menuNewMock(config)
-      return {
-        popup: menuState.menuPopupMock,
-        close: menuState.menuCloseMock,
-      }
-    },
-  },
 }))
 
 vi.mock("@tauri-apps/api/tray", () => ({
@@ -211,6 +119,7 @@ vi.mock("@/lib/tray-bars-icon", async () => {
     ...actual,
     getTrayIconSizePx: () => 36,
     renderTrayBarsIcon: state.renderTrayBarsIconMock,
+    renderTrayTemplateIcon: state.renderTrayTemplateIconMock,
   }
 })
 
@@ -246,6 +155,8 @@ vi.mock("@/lib/settings", async () => {
     saveStartOnLogin: state.saveStartOnLoginMock,
   }
 })
+
+vi.mock("@/lib/platform", () => ({ isMac: true, isWindows: false }))
 
 import { App } from "@/App"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
@@ -292,20 +203,13 @@ describe("App", () => {
     state.autostartDisableMock.mockReset()
     state.autostartIsEnabledMock.mockReset()
     state.renderTrayBarsIconMock.mockReset()
+    state.renderTrayTemplateIconMock.mockReset()
     state.trayGetByIdMock.mockReset()
     state.traySetIconMock.mockReset()
     state.traySetIconAsTemplateMock.mockReset()
     state.traySetTitleMock.mockReset()
     state.traySetTooltipMock.mockReset()
     state.resolveResourceMock.mockReset()
-    menuState.iconMenuItemConfigs.length = 0
-    menuState.iconMenuItemNewMock.mockReset()
-    menuState.iconMenuItemCloseMock.mockReset()
-    menuState.predefinedMenuItemNewMock.mockReset()
-    menuState.predefinedMenuItemCloseMock.mockReset()
-    menuState.menuNewMock.mockReset()
-    menuState.menuPopupMock.mockReset()
-    menuState.menuCloseMock.mockReset()
     eventState.handlers.clear()
     eventState.listenMock.mockReset()
     updaterState.checkMock.mockReset()
@@ -332,6 +236,7 @@ describe("App", () => {
     state.autostartDisableMock.mockResolvedValue(undefined)
     state.autostartIsEnabledMock.mockResolvedValue(false)
     state.renderTrayBarsIconMock.mockResolvedValue({})
+    state.renderTrayTemplateIconMock.mockResolvedValue({})
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get() {
@@ -365,23 +270,6 @@ describe("App", () => {
     delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
   })
 
-  const triggerPluginContextAction = async (
-    pluginName: string,
-    pluginId: string,
-    action: "reload" | "remove" | "inspect"
-  ) => {
-    menuState.iconMenuItemConfigs.length = 0
-    menuState.menuPopupMock.mockClear()
-
-    const pluginButton = await screen.findByRole("button", { name: pluginName })
-    fireEvent.contextMenu(pluginButton)
-    await waitFor(() => expect(menuState.menuPopupMock).toHaveBeenCalled())
-
-    const contextAction = menuState.iconMenuItemConfigs.find((item) => item.id === `ctx-${action}-${pluginId}`)?.action
-    expect(contextAction).toBeDefined()
-    return contextAction as () => void
-  }
-
   it("applies theme mode changes to document", async () => {
     const mq = {
       matches: false,
@@ -395,15 +283,15 @@ describe("App", () => {
     await userEvent.click(settingsButtons[0])
 
     // Dark
-    await userEvent.click(await screen.findByRole("radio", { name: "Dark" }))
+    await userEvent.selectOptions(screen.getByLabelText("Theme"), "dark")
     expect(document.documentElement.classList.contains("dark")).toBe(true)
 
     // Light
-    await userEvent.click(await screen.findByRole("radio", { name: "Light" }))
+    await userEvent.selectOptions(screen.getByLabelText("Theme"), "light")
     expect(document.documentElement.classList.contains("dark")).toBe(false)
 
     // Back to system should subscribe to matchMedia changes
-    await userEvent.click(await screen.findByRole("radio", { name: "System" }))
+    await userEvent.selectOptions(screen.getByLabelText("Theme"), "system")
     expect(mq.addEventListener).toHaveBeenCalled()
 
     mmSpy.mockRestore()
@@ -417,6 +305,217 @@ describe("App", () => {
     await waitFor(() => expect(state.migrateLegacyTraySettingsMock).toHaveBeenCalled())
     expect(screen.getByText("Alpha")).toBeInTheDocument()
     expect(state.setSizeMock).toHaveBeenCalled()
+  })
+
+  it("excludes fixture rows from the usage summary count and attention", async () => {
+    const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
+    const fetchedAt = new Date().toISOString()
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            accountsSupported: true,
+            lines: [{ type: "progress", label: "Session", scope: "overview" }],
+            primaryCandidates: ["Session"],
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+          {
+            id: "a:work",
+            providerId: "a",
+            kind: "folder",
+            displayLabel: "Work",
+            configDir: "/tmp/a-work",
+            enabled: true,
+          },
+          {
+            id: "a:fixture",
+            providerId: "a",
+            kind: "fixture",
+            displayLabel: "Test account 3",
+            fixture: "a-test-3",
+            enabled: true,
+          },
+        ]
+      }
+      if (command === "get_cached_usage") {
+        return [
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 40,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            accountId: "a:work",
+            accountLabel: "Work",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 80,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            accountId: "a:fixture",
+            accountLabel: "Test account 3",
+            lines: [
+              {
+                type: "progress",
+                label: "Session",
+                used: 95,
+                limit: 100,
+                format: { kind: "percent" },
+                resetsAt,
+              },
+            ],
+            fetchedAt,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("2 accounts · All checked")).toBeInTheDocument()
+    const fixtureRow = screen.getByRole("button", {
+      name: /^Alpha, Test account 3, Test, Near limit/,
+    })
+    expect(within(fixtureRow).getByText("Test")).toBeInTheDocument()
+  })
+
+  it("uses a singular provider count for one non-fixture row", async () => {
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+          {
+            id: "a:fixture",
+            providerId: "a",
+            kind: "fixture",
+            displayLabel: "Test account",
+            fixture: "a-test",
+            enabled: true,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("1 provider · All checked")).toBeInTheDocument()
+  })
+
+  it("keeps switch-required saved logins out of attention, errors, and cooldowns", async () => {
+    const fetchedAt = new Date().toISOString()
+    state.loadPluginSettingsMock.mockResolvedValue({ order: ["a"], disabled: [] })
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "a",
+            name: "Alpha",
+            iconUrl: "icon-a",
+            accountsSupported: true,
+            lines: [
+              { type: "progress", label: "Session", scope: "overview" },
+              { type: "progress", label: "Weekly", scope: "overview" },
+            ],
+            primaryCandidates: ["Session"],
+            weeklyCandidate: "Weekly",
+          },
+        ]
+      }
+      if (command === "list_accounts") {
+        return [
+          {
+            id: "a",
+            providerId: "a",
+            kind: "default",
+            displayLabel: "Current login",
+            enabled: true,
+          },
+        ]
+      }
+      if (command === "get_cached_usage") {
+        return [
+          {
+            providerId: "a",
+            displayName: "Alpha",
+            lines: [
+              { type: "badge", label: "Status", text: "Switch to this login to refresh" },
+            ],
+            fetchedAt,
+          },
+        ]
+      }
+      return null
+    })
+
+    render(<App />)
+
+    expect(await screen.findByText("1 provider · All checked")).toBeInTheDocument()
+    const row = screen.getByRole("button", {
+      name: "Alpha, Needs switch, Paused, Switch to this login to refresh",
+    })
+    expect(row).toHaveClass("qq-tone-muted")
+    expect(screen.getByText("Switch to this login to refresh")).toBeInTheDocument()
+    expect(screen.queryByText(/Sign-in required|Update failed/)).toBeNull()
+    expect(screen.queryByText(/^Last attempt/)).toBeNull()
+    expect(screen.queryByText(/^Refresh in/)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull()
+    expect(screen.getByRole("button", { name: "Refresh usage" })).toBeInTheDocument()
   })
 
   it("calls migrateLegacyTraySettings before loadMenubarIconStyle during bootstrap", async () => {
@@ -649,7 +748,7 @@ describe("App", () => {
     })
 
     await waitFor(() => expect(state.renderTrayBarsIconMock).toHaveBeenCalled())
-    await userEvent.click(screen.getByRole("button", { name: "Beta" }))
+    await userEvent.click(screen.getByRole("button", { name: /^Beta,/ }))
 
     await waitFor(() => {
       const latestCall = state.renderTrayBarsIconMock.mock.calls.at(-1)?.[0]
@@ -657,7 +756,7 @@ describe("App", () => {
     })
     await waitFor(() => expect(state.traySetTitleMock).toHaveBeenCalledWith("70%"))
 
-    await userEvent.click(screen.getByRole("button", { name: "Home" }))
+    await userEvent.click(screen.getByRole("button", { name: "Usage" }))
     await waitFor(() => {
       const latestCall = state.renderTrayBarsIconMock.mock.calls.at(-1)?.[0]
       expect(latestCall.providerIconUrl).toBe("icon-b")
@@ -673,17 +772,15 @@ describe("App", () => {
     await waitFor(() => expect(state.traySetTitleMock).toHaveBeenCalledWith("70%"))
   })
 
-  it("covers about open/close callbacks", async () => {
+  it("opens about from the footer and returns to usage on Escape", async () => {
     render(<App />)
 
-    // Open about via version button in footer
-    await userEvent.click(await screen.findByRole("button", { name: /QuackQuota/i }))
-    await screen.findByText(/Open source on/)
+    await userEvent.click(await screen.findByRole("button", { name: "About QuackQuota" }))
+    await screen.findByRole("heading", { name: "About" })
 
-    // Close about via ESC key
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
     await waitFor(() => {
-      expect(screen.queryByText(/Open source on/)).not.toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument()
     })
   })
 
@@ -692,7 +789,7 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    await userEvent.click(await screen.findByRole("radio", { name: "Used" }))
+    await userEvent.selectOptions(screen.getByLabelText("Allowance"), "used")
     expect(state.saveDisplayModeMock).toHaveBeenCalledWith("used")
   })
 
@@ -701,7 +798,8 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    expect(screen.getByText("Menubar Icon")).toBeVisible()
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    expect(screen.getByText("Menu bar icon")).toBeVisible()
     const barsRadio = await screen.findByRole("radio", { name: "Bars" })
     await userEvent.click(barsRadio)
     expect(state.saveMenubarIconStyleMock).toHaveBeenCalledWith("bars")
@@ -718,7 +816,8 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    expect(screen.getByText("Menubar Icon")).toBeVisible()
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    expect(screen.getByText("Menu bar icon")).toBeVisible()
     const donutRadio = await screen.findByRole("radio", { name: "Donut" })
     await userEvent.click(donutRadio)
     expect(state.saveMenubarIconStyleMock).toHaveBeenCalledWith("donut")
@@ -767,8 +866,9 @@ describe("App", () => {
 
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
 
-    await userEvent.click(await screen.findByRole("radio", { name: "Weekly" }))
+    await userEvent.selectOptions(screen.getByLabelText("Menu bar metric"), "weekly")
     expect(state.saveMenubarMetricMock).toHaveBeenCalledWith("weekly")
 
     await waitFor(() => {
@@ -828,7 +928,8 @@ describe("App", () => {
 
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("radio", { name: "Weekly" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
+    await userEvent.selectOptions(screen.getByLabelText("Menu bar metric"), "weekly")
 
     // Cursor has no weekly line -> falls back to its primary, so the list is mixed
     // and every line gets a metric tag.
@@ -847,7 +948,7 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
-    await userEvent.click(await screen.findByRole("radio", { name: "Used" }))
+    await userEvent.selectOptions(screen.getByLabelText("Allowance"), "used")
     await waitFor(() => expect(errorSpy).toHaveBeenCalled())
 
     errorSpy.mockRestore()
@@ -891,6 +992,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
     // Re-query before each click: the Checkbox remounts on each toggle because
     // its key includes plugin.enabled, so the reference goes stale after click 1.
     await userEvent.click((await screen.findAllByRole("checkbox")).at(-1)!)
@@ -903,7 +1005,8 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("radio", { name: "30 min" }))
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
+    await userEvent.selectOptions(screen.getByLabelText("Refresh interval"), "30")
     expect(state.saveAutoUpdateIntervalMock).toHaveBeenCalledWith(30)
   })
 
@@ -913,7 +1016,8 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("radio", { name: "30 min" }))
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
+    await userEvent.selectOptions(screen.getByLabelText("Refresh interval"), "30")
     await waitFor(() => expect(errorSpy).toHaveBeenCalled())
     errorSpy.mockRestore()
   })
@@ -922,7 +1026,8 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByText("Start on login"))
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
     expect(state.saveStartOnLoginMock).toHaveBeenCalledWith(true)
   })
 
@@ -945,7 +1050,8 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByText("Start on login"))
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
 
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith("Failed to save start on login:", expect.any(Error))
@@ -978,11 +1084,13 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByText("Start on login"))
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Start at login" }))
 
     await waitFor(() =>
       expect(errorSpy).toHaveBeenCalledWith("Failed to update start on login:", expect.any(Error))
     )
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update Start at login.")
     errorSpy.mockRestore()
   })
 
@@ -1027,7 +1135,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    await userEvent.click(await screen.findByRole("radio", { name: "Light" }))
+    await userEvent.selectOptions(screen.getByLabelText("Theme"), "light")
     await waitFor(() => expect(errorSpy).toHaveBeenCalled())
     errorSpy.mockRestore()
   })
@@ -1039,6 +1147,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "Menu bar" }))
     await userEvent.click(await screen.findByRole("radio", { name: "Bars" }))
 
     await waitFor(() =>
@@ -1047,7 +1156,7 @@ describe("App", () => {
     errorSpy.mockRestore()
   })
 
-  it("retries a plugin on error", async () => {
+  it("retries a plugin from its detail page after an error", async () => {
     render(<App />)
     await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
     state.probeHandlers?.onResult({
@@ -1056,159 +1165,26 @@ describe("App", () => {
       iconUrl: "icon-a",
       lines: [{ type: "badge", label: "Error", text: "Bad" }],
     })
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Update failed/ }))
     const retry = await screen.findByRole("button", { name: "Retry" })
     await userEvent.click(retry)
     expect(state.startBatchMock).toHaveBeenCalledWith(["a"])
   })
 
-  it("reloads plugin from sidebar context menu", async () => {
-    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.probeHandlers?.onResult({
-      providerId: "b",
-      displayName: "Beta",
-      iconUrl: "icon-b",
-      lines: [{ type: "text", label: "Now", value: "OK" }],
-    })
-    state.startBatchMock.mockClear()
-    const reloadAction = await triggerPluginContextAction("Beta", "b", "reload")
-    const reloadConfig = menuState.iconMenuItemConfigs.find((item) => item.id === "ctx-reload-b")
-    expect(reloadConfig?.enabled).toBe(true)
-    reloadAction()
-
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"]))
-  })
-
-  it("respects manual refresh cooldown for sidebar context menu reload", async () => {
-    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.probeHandlers?.onResult({
-      providerId: "a",
-      displayName: "Alpha",
-      iconUrl: "icon-a",
-      lines: [{ type: "text", label: "Now", value: "OK" }],
-    })
-    state.probeHandlers?.onResult({
-      providerId: "b",
-      displayName: "Beta",
-      iconUrl: "icon-b",
-      lines: [{ type: "text", label: "Now", value: "OK" }],
-    })
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2))
-    state.startBatchMock.mockClear()
-    const reloadAction = await triggerPluginContextAction("Beta", "b", "reload")
-    const firstReloadConfig = menuState.iconMenuItemConfigs.find((item) => item.id === "ctx-reload-b")
-    expect(firstReloadConfig?.enabled).toBe(true)
-    reloadAction()
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"]))
-
-    state.probeHandlers?.onResult({
-      providerId: "b",
-      displayName: "Beta",
-      iconUrl: "icon-b",
-      lines: [{ type: "text", label: "Now", value: "OK" }],
-    })
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1))
-
-    state.startBatchMock.mockClear()
-    const cooldownReloadAction = await triggerPluginContextAction("Beta", "b", "reload")
-    const cooldownReloadConfig = menuState.iconMenuItemConfigs.find((item) => item.id === "ctx-reload-b")
-    expect(cooldownReloadConfig?.enabled).toBe(false)
-    cooldownReloadAction()
-
-    expect(state.startBatchMock).not.toHaveBeenCalled()
-  })
-
-  it("closes sidebar context menu resources after popup", async () => {
-    render(<App />)
-
-    const pluginButton = await screen.findByRole("button", { name: "Alpha" })
-    fireEvent.contextMenu(pluginButton)
-    await waitFor(() => expect(menuState.menuPopupMock).toHaveBeenCalled())
-
-    expect(menuState.iconMenuItemConfigs).toHaveLength(3)
-    for (const config of menuState.iconMenuItemConfigs) {
-      expect(config.icon).toBeUndefined()
-    }
-
-    await waitFor(() => expect(menuState.menuCloseMock).toHaveBeenCalledTimes(1))
-    expect(menuState.iconMenuItemCloseMock).toHaveBeenCalledTimes(3)
-    expect(menuState.predefinedMenuItemCloseMock).toHaveBeenCalledTimes(1)
-  })
-
-  it("opens devtools from sidebar context menu inspect action", async () => {
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.invokeMock.mockClear()
-
-    const inspectAction = await triggerPluginContextAction("Alpha", "a", "inspect")
-    inspectAction()
-
-    await waitFor(() => expect(state.invokeMock).toHaveBeenCalledWith("open_devtools"))
-  })
-
-  it("removes plugin from sidebar context menu", async () => {
-    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.startBatchMock.mockClear()
-    state.savePluginSettingsMock.mockClear()
-
-    const removeAction = await triggerPluginContextAction("Beta", "b", "remove")
-    removeAction()
-
-    await waitFor(() =>
-      expect(state.savePluginSettingsMock).toHaveBeenCalledWith({ order: ["a", "b"], disabled: ["b"] })
-    )
-    expect(state.startBatchMock).not.toHaveBeenCalled()
-  })
-
-  it("ignores removing an already disabled plugin from context menu", async () => {
-    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.savePluginSettingsMock.mockClear()
-
-    const removeAction = await triggerPluginContextAction("Beta", "b", "remove")
-    removeAction()
-    await waitFor(() =>
-      expect(state.savePluginSettingsMock).toHaveBeenCalledWith({ order: ["a", "b"], disabled: ["b"] })
-    )
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Beta" })).not.toBeInTheDocument()
-    )
-    state.savePluginSettingsMock.mockClear()
-
-    removeAction()
-    expect(state.savePluginSettingsMock).not.toHaveBeenCalled()
-  })
-
-  it("returns to home when removing the active plugin from context menu", async () => {
-    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a"], disabled: [] })
-    render(<App />)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    state.savePluginSettingsMock.mockClear()
-
-    await userEvent.click(await screen.findByRole("button", { name: "Alpha" }))
-    const removeAction = await triggerPluginContextAction("Alpha", "a", "remove")
-    removeAction()
-
-    await waitFor(() =>
-      expect(state.savePluginSettingsMock).toHaveBeenCalledWith(
-        expect.objectContaining({ disabled: expect.arrayContaining(["a"]) })
-      )
-    )
-    await screen.findByText("No providers enabled")
-    expect(screen.queryByText("Provider not found")).not.toBeInTheDocument()
-  })
-
-  it("shows empty state when all plugins disabled", async () => {
+  it("shows onboarding when all plugins are disabled and enables a chosen provider", async () => {
     state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: ["a", "b"] })
     render(<App />)
-    await screen.findByText("No providers enabled")
-    expect(screen.getByText("Paused")).toBeInTheDocument()
+    await screen.findByText("Get your quotas in a row.")
+    expect(screen.getByText("No providers connected")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Choose providers" }))
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Alpha" }))
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }))
+
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["a"]))
+    await waitFor(() =>
+      expect(state.savePluginSettingsMock).toHaveBeenCalledWith({ order: ["a", "b"], disabled: ["b"] })
+    )
   })
 
   it("handles plugin list load failure", async () => {
@@ -1228,8 +1204,8 @@ describe("App", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     state.startBatchMock.mockRejectedValueOnce(new Error("fail"))
     render(<App />)
-    const errors = await screen.findAllByText("Failed to start probe")
-    expect(errors.length).toBeGreaterThan(0)
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Update failed/ }))
+    expect(await screen.findByText(/Failed to start probe/)).toBeInTheDocument()
     errorSpy.mockRestore()
   })
 
@@ -1244,11 +1220,12 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
     const checkboxes = await screen.findAllByRole("checkbox")
     const targetCheckbox = checkboxes[checkboxes.length - 1]
     await userEvent.click(targetCheckbox)
     await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
-    expect(errorSpy).toHaveBeenCalled()
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled())
     errorSpy.mockRestore()
   })
 
@@ -1257,6 +1234,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
     const checkboxes = await screen.findAllByRole("checkbox")
     const targetCheckbox = checkboxes[checkboxes.length - 1]
     await userEvent.click(targetCheckbox)
@@ -1329,17 +1307,27 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    dndState.latestOnDragEnd?.({ active: { id: "a" }, over: { id: "b" } })
-    await waitFor(() => expect(errorSpy).toHaveBeenCalled())
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Move Beta up" }))
+    await waitFor(() =>
+      expect(errorSpy).toHaveBeenCalledWith("Failed to save plugin order:", expect.any(Error))
+    )
     errorSpy.mockRestore()
   })
 
   it("handles reordering plugins", async () => {
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
-    dndState.latestOnDragEnd?.({ active: { id: "a" }, over: { id: "b" } })
-    expect(state.savePluginSettingsMock).toHaveBeenCalled()
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Move Beta up" }))
+    await waitFor(() =>
+      expect(state.savePluginSettingsMock).toHaveBeenCalledWith({
+        order: ["b", "a"],
+        disabled: [],
+      })
+    )
   })
 
   it("switches to provider detail view when selecting a plugin", async () => {
@@ -1354,14 +1342,13 @@ describe("App", () => {
       lines: [{ type: "text", label: "Now", value: "Later" }],
     })
 
-    // Click plugin in side nav (aria-label is plugin name)
-    await userEvent.click(await screen.findByRole("button", { name: "Alpha" }))
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha,/ }))
 
-    // Detail view uses ProviderDetailPage (scope=all) but should still render the provider card content.
+    // Detail view renders the provider's lines.
     await screen.findByText("Now")
   })
 
-  it("switches sidebar tabs with Cmd+Up and Cmd+Down immediately after focus", async () => {
+  it("switches views with Cmd+Up and Cmd+Down immediately after focus", async () => {
     state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
     state.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "list_plugins") {
@@ -1429,12 +1416,13 @@ describe("App", () => {
     await userEvent.click(settingsButtons[0])
 
     // Toggle then reorder quickly (within debounce window) to force timer replacement.
+    await userEvent.click(await screen.findByRole("button", { name: "Providers" }))
     const checkboxes = await screen.findAllByRole("checkbox")
     const pluginCheckbox = checkboxes[checkboxes.length - 1]
     await userEvent.click(pluginCheckbox)
-    dndState.latestOnDragEnd?.({ active: { id: "a" }, over: { id: "b" } })
+    await userEvent.click(await screen.findByRole("button", { name: "Move Beta up" }))
 
-    expect(state.savePluginSettingsMock).toHaveBeenCalled()
+    expect(state.savePluginSettingsMock).toHaveBeenCalledTimes(2)
   })
 
   it("logs when tray handle cannot be loaded", async () => {
@@ -1458,13 +1446,13 @@ describe("App", () => {
     render(<App />)
     await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
 
-    // Push an error result to show Retry button
     state.probeHandlers?.onResult({
       providerId: "a",
       displayName: "Alpha",
       iconUrl: "icon-a",
       lines: [{ type: "badge", label: "Error", text: "Something failed" }],
     })
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Update failed/ }))
 
     // Make startBatch reject on next call (the retry)
     state.startBatchMock.mockRejectedValueOnce(new Error("retry failed"))
@@ -1487,8 +1475,9 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
     // Change interval - this triggers the else branch (enabledIds.length === 0)
-    await userEvent.click(await screen.findByRole("radio", { name: "30 min" }))
+    await userEvent.selectOptions(screen.getByLabelText("Refresh interval"), "30")
 
     expect(state.saveAutoUpdateIntervalMock).toHaveBeenCalledWith(30)
   })
@@ -1502,8 +1491,9 @@ describe("App", () => {
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
 
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
     // Change interval - this triggers the if branch (enabledIds.length > 0)
-    await userEvent.click(await screen.findByRole("radio", { name: "1 hour" }))
+    await userEvent.selectOptions(screen.getByLabelText("Refresh interval"), "60")
 
     expect(state.saveAutoUpdateIntervalMock).toHaveBeenCalledWith(60)
   })
@@ -1620,10 +1610,11 @@ describe("App", () => {
       iconUrl: "icon-b",
       lines: [],
     })
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2))
+    await screen.findByRole("button", { name: /^Alpha,/ })
+    await screen.findByRole("button", { name: /^Beta,/ })
 
     const initialCalls = state.startBatchMock.mock.calls.length
-    const refreshButton = await screen.findByRole("button", { name: /Next update in/i })
+    const refreshButton = await screen.findByRole("button", { name: "Refresh usage" })
     await userEvent.click(refreshButton)
 
     await waitFor(() =>
@@ -1649,12 +1640,13 @@ describe("App", () => {
       iconUrl: "icon-b",
       lines: [],
     })
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2))
+    await screen.findByRole("button", { name: /^Alpha,/ })
+    await screen.findByRole("button", { name: /^Beta,/ })
 
     const initialCalls = state.startBatchMock.mock.calls.length
     state.startBatchMock.mockImplementation(() => new Promise(() => {}))
 
-    const refreshButton = await screen.findByRole("button", { name: /Next update in/i })
+    const refreshButton = await screen.findByRole("button", { name: "Refresh usage" })
     await userEvent.click(refreshButton)
     await userEvent.click(refreshButton)
     await userEvent.click(refreshButton)
@@ -1678,17 +1670,19 @@ describe("App", () => {
         iconUrl: "icon-a",
         lines: [{ type: "text", label: "Now", value: "OK" }],
       })
-      await screen.findByRole("button", { name: "Retry" })
+      await screen.findByRole("button", { name: /^Alpha,/ })
 
       state.startBatchMock.mockRejectedValueOnce(new Error("refresh all failed"))
-      const refreshButton = await screen.findByRole("button", { name: /Next update in/i })
+      const refreshButton = await screen.findByRole("button", { name: "Refresh usage" })
       await userEvent.click(refreshButton)
 
       await waitFor(() =>
         expect(errorSpy).toHaveBeenCalledWith("Failed to start refresh batch:", expect.any(Error))
       )
       expect(state.startBatchMock).toHaveBeenCalledTimes(2)
-      await screen.findByText("Failed to start probe")
+      await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Stale/ }))
+      await screen.findByText(/Failed to start probe/)
+      await screen.findByRole("button", { name: "Retry" })
 
       // Simulate non-manual success after the failed refresh attempt.
       state.probeHandlers?.onResult({
@@ -1716,13 +1710,13 @@ describe("App", () => {
     render(<App />)
     await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
 
-    // Show error to get Retry button
     state.probeHandlers?.onResult({
       providerId: "a",
       displayName: "Alpha",
       iconUrl: "icon-a",
       lines: [{ type: "badge", label: "Error", text: "Network error" }],
     })
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Update failed/ }))
 
     const retryButton = await screen.findByRole("button", { name: "Retry" })
     await userEvent.click(retryButton)
@@ -1735,7 +1729,6 @@ describe("App", () => {
       lines: [{ type: "text", label: "Now", value: "OK" }],
     })
 
-    // The result should be displayed (Now is the label from the provider-card)
     await screen.findByText("Now")
   })
 
@@ -1753,13 +1746,14 @@ describe("App", () => {
     render(<App />)
     await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
 
-    // Show error state for plugin "a"
+    // Show error state for plugin "a" and open its detail page
     state.probeHandlers?.onResult({
       providerId: "a",
       displayName: "Alpha",
       iconUrl: "icon-a",
       lines: [{ type: "badge", label: "Error", text: "Network error" }],
     })
+    await userEvent.click(await screen.findByRole("button", { name: /^Alpha, Update failed/ }))
 
     // Find and prepare to click retry
     const retryButton = await screen.findByRole("button", { name: "Retry" })
@@ -1782,6 +1776,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
 
     // The shortcut should be displayed
     await screen.findByText(/Cmd \+ Shift \+ U/i)
@@ -1805,6 +1800,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
 
     // The shortcut should be displayed (formatted version)
     await screen.findByText(/Cmd \+ Shift \+ O/i)
@@ -1816,6 +1812,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
 
     // Should show the placeholder text (appears twice: as main text and as hint)
     const placeholders = await screen.findAllByText(/Click to set/i)
@@ -1843,6 +1840,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
 
     // Clear the shortcut to trigger save
     const clearButton = await screen.findByRole("button", { name: /clear shortcut/i })
@@ -1874,6 +1872,7 @@ describe("App", () => {
     render(<App />)
     const settingsButtons = await screen.findAllByRole("button", { name: "Settings" })
     await userEvent.click(settingsButtons[0])
+    await userEvent.click(await screen.findByRole("button", { name: "System" }))
 
     // Clear the shortcut to trigger invoke
     const clearButton = await screen.findByRole("button", { name: /clear shortcut/i })
@@ -1954,6 +1953,21 @@ describe("App", () => {
     expect(state.traySetTitleMock).toHaveBeenCalledWith("--%")
   })
 
+  it("restores the idle menu-bar icon from the bundled template resource", async () => {
+    state.resolveResourceMock.mockImplementation(async (name: string) => `/resource/${name}`)
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: ["a", "b"] })
+
+    render(<App />)
+
+    await waitFor(() =>
+      expect(state.traySetIconMock).toHaveBeenCalledWith(
+        "/resource/icons/tray-icon-template.png"
+      )
+    )
+    expect(state.traySetIconAsTemplateMock).toHaveBeenCalledWith(true)
+    expect(state.renderTrayTemplateIconMock).not.toHaveBeenCalled()
+  })
+
   it("clears pending tray timer on unmount", async () => {
     vi.useFakeTimers()
 
@@ -1992,6 +2006,297 @@ describe("App", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("disables the header refresh with a cooldown countdown while keeping footer refresh available when another provider is eligible", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+        state.probeHandlers?.onResult({
+          providerId: "b",
+          displayName: "Beta",
+          iconUrl: "icon-b",
+          lines: [{ type: "text", label: "Now", value: "B" }],
+        })
+      })
+
+      fireEvent.click(screen.getByRole("button", { name: /^Beta,/ }))
+      expect(screen.getByRole("heading", { name: "Beta" })).toBeInTheDocument()
+
+      const headerRefresh = screen.getByRole("button", { name: "Refresh provider" })
+      expect(headerRefresh).toBeEnabled()
+      fireEvent.click(headerRefresh)
+      await vi.waitFor(() =>
+        expect(state.startBatchMock).toHaveBeenCalledWith(undefined, ["b"])
+      )
+      expect(screen.getByRole("button", { name: "Refresh provider" })).toBeDisabled()
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "b",
+          displayName: "Beta",
+          iconUrl: "icon-b",
+          lines: [{ type: "text", label: "Now", value: "B" }],
+        })
+      })
+
+      const coolingHeader = screen.getByRole("button", {
+        name: /^Refresh provider · Available in /,
+      })
+      expect(coolingHeader).toBeDisabled()
+      expect(coolingHeader).toHaveAttribute("title", "Available in 5m 0s")
+
+      fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+      expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Refresh usage" })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("disables footer Refresh with a ticking countdown when every provider is cooling down", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a"], disabled: [] })
+      render(<App />)
+      await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+      })
+
+      fireEvent.click(screen.getByRole("button", { name: "Refresh usage" }))
+      await act(async () => {
+        state.probeHandlers?.onResult({
+          providerId: "a",
+          displayName: "Alpha",
+          iconUrl: "icon-a",
+          lines: [{ type: "text", label: "Now", value: "A" }],
+        })
+      })
+
+      const refresh = screen.getByRole("button", { name: "Refresh usage · Available in 5m 0s" })
+      expect(refresh).toBeDisabled()
+      expect(screen.getByText("Refresh in 5m 0s")).toBeInTheDocument()
+
+      const callsBefore = state.startBatchMock.mock.calls.length
+      fireEvent.click(refresh)
+      expect(state.startBatchMock.mock.calls.length).toBe(callsBefore)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(65_000)
+      })
+      expect(screen.getByRole("button", { name: "Refresh usage · Available in 3m 55s" })).toBeDisabled()
+      expect(screen.getByText("Refresh in 3m 55s")).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("resets scroll on provider detail and restores scroll and row focus on back", async () => {
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+    state.probeHandlers?.onResult({
+      providerId: "a",
+      displayName: "Alpha",
+      iconUrl: "icon-a",
+      lines: [{ type: "text", label: "Now", value: "A" }],
+    })
+    state.probeHandlers?.onResult({
+      providerId: "b",
+      displayName: "Beta",
+      iconUrl: "icon-b",
+      lines: [{ type: "text", label: "Now", value: "B" }],
+    })
+
+    const betaRow = await screen.findByRole("button", { name: /^Beta,/ })
+    await screen.findByRole("button", { name: /^Alpha,/ })
+    const body = document.querySelector<HTMLElement>(".qq-body")
+    expect(body).not.toBeNull()
+    body!.scrollTop = 201
+
+    await userEvent.click(betaRow)
+    await screen.findByRole("heading", { name: "Beta" })
+    expect(body!.scrollTop).toBe(0)
+
+    await userEvent.click(screen.getByRole("button", { name: "Usage" }))
+    await screen.findByRole("heading", { name: "Usage" })
+    expect(body!.scrollTop).toBe(201)
+    const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="b"]')
+    expect(restoredRow).not.toBeNull()
+    await waitFor(() => expect(restoredRow).toHaveFocus())
+  })
+
+  it("keeps restored row focus and scrolls it into view after the Escape animation frame runs", async () => {
+    const pendingFrames: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      pendingFrames.push(callback)
+      return pendingFrames.length
+    })
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    try {
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      state.probeHandlers?.onResult({
+        providerId: "a",
+        displayName: "Alpha",
+        iconUrl: "icon-a",
+        lines: [{ type: "text", label: "Now", value: "A" }],
+      })
+      state.probeHandlers?.onResult({
+        providerId: "b",
+        displayName: "Beta",
+        iconUrl: "icon-b",
+        lines: [{ type: "text", label: "Now", value: "B" }],
+      })
+
+      const betaRow = await screen.findByRole("button", { name: /^Beta,/ })
+      await userEvent.click(betaRow)
+      await screen.findByRole("heading", { name: "Beta" })
+
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Usage" })
+      await act(async () => {
+        for (const callback of pendingFrames.splice(0)) callback(16)
+      })
+
+      const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="b"]')
+      expect(restoredRow).not.toBeNull()
+      expect(restoredRow).toHaveFocus()
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
+    } finally {
+      rafSpy.mockRestore()
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it("scrolls the restored provider row into view when keyboard view cycling returns to Usage", async () => {
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    try {
+      state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+      render(<App />)
+      await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+      state.probeHandlers?.onResult({
+        providerId: "a",
+        displayName: "Alpha",
+        iconUrl: "icon-a",
+        lines: [{ type: "text", label: "Now", value: "A" }],
+      })
+      state.probeHandlers?.onResult({
+        providerId: "b",
+        displayName: "Beta",
+        iconUrl: "icon-b",
+        lines: [{ type: "text", label: "Now", value: "B" }],
+      })
+      await screen.findByRole("button", { name: /^Beta,/ })
+      const body = document.querySelector<HTMLElement>(".qq-body")
+      expect(body).not.toBeNull()
+      body!.scrollTop = 300
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Beta" })
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Alpha" })
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }))
+      })
+      await screen.findByRole("heading", { name: "Usage" })
+      const restoredRow = document.querySelector<HTMLElement>('[data-quota-provider="a"]')
+      expect(restoredRow).not.toBeNull()
+      await waitFor(() => expect(restoredRow).toHaveFocus())
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it("falls back to focusing the view title when the originating provider row is gone", async () => {
+    state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a", "b"], disabled: [] })
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+
+    state.probeHandlers?.onResult({
+      providerId: "a",
+      displayName: "Alpha",
+      iconUrl: "icon-a",
+      lines: [{ type: "text", label: "Now", value: "A" }],
+    })
+    state.probeHandlers?.onResult({
+      providerId: "b",
+      displayName: "Beta",
+      iconUrl: "icon-b",
+      lines: [{ type: "text", label: "Now", value: "B" }],
+    })
+
+    await userEvent.click(await screen.findByRole("button", { name: /^Beta,/ }))
+    await screen.findByRole("heading", { name: "Beta" })
+
+    act(() => {
+      useAppPluginStore.setState({
+        pluginSettings: { order: ["a", "b"], disabled: ["b"] },
+      })
+    })
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toHaveFocus())
+  })
+
+  it("resets scroll between non-home routes and restores home scroll with title focus on Escape", async () => {
+    render(<App />)
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
+    const body = document.querySelector<HTMLElement>(".qq-body")
+    expect(body).not.toBeNull()
+    body!.scrollTop = 120
+
+    await userEvent.click(screen.getByRole("button", { name: "About QuackQuota" }))
+    await screen.findByRole("heading", { name: "About" })
+    expect(body!.scrollTop).toBe(0)
+
+    body!.scrollTop = 77
+    await userEvent.click(screen.getByRole("button", { name: "What's new" }))
+    await screen.findByRole("heading", { name: "Changelog" })
+    expect(body!.scrollTop).toBe(0)
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument())
+    expect(body!.scrollTop).toBe(120)
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Usage" })).toHaveFocus())
   })
 
   it("updates tray icon without requestAnimationFrame (regression test for hidden panel)", async () => {

@@ -1,15 +1,21 @@
 (function () {
   // Kiro is a VS Code-derived app; its user-data dir is per-OS. The host expands "~".
   // (TOKEN_PATH below is AWS SSO and already correct on every platform.)
-  function kiroBaseDir(ctx) {
+  function kiroBaseDirs(ctx) {
     var platform = ctx.app && ctx.app.platform
-    if (platform === "windows") return "~/AppData/Roaming/Kiro"
-    if (platform === "linux") return "~/.config/Kiro"
-    return "~/Library/Application Support/Kiro"
+    if (platform === "windows") return ["~/AppData/Roaming/Kiro"]
+    if (platform === "linux") return ["~/.config/Kiro"]
+    if (platform === "macos") return ["~/Library/Application Support/Kiro"]
+    // unknown: probe all known platforms
+    return [
+      "~/Library/Application Support/Kiro",
+      "~/AppData/Roaming/Kiro",
+      "~/.config/Kiro",
+    ]
   }
-  function kiroStateDb(ctx) { return kiroBaseDir(ctx) + "/User/globalStorage/state.vscdb" }
-  function kiroLogsRoot(ctx) { return kiroBaseDir(ctx) + "/logs" }
-  function kiroProfilePath(ctx) { return kiroBaseDir(ctx) + "/User/globalStorage/kiro.kiroagent/profile.json" }
+  function kiroStateDbPath(base) { return base + "/User/globalStorage/state.vscdb" }
+  function kiroLogsRoot(base) { return base + "/logs" }
+  function kiroProfilePath(base) { return base + "/User/globalStorage/kiro.kiroagent/profile.json" }
   const STATE_KEY = "kiro.kiroAgent"
   const LOG_FILE_NAME = "q-client.log"
   const TOKEN_PATH = "~/.aws/sso/cache/kiro-auth-token.json"
@@ -82,25 +88,28 @@
       return false
     }
   }
-  function loadProfileArn(ctx, authState) {
+  function loadRootProfileArn(ctx, base) {
+    const parsed = readJsonFile(ctx, kiroProfilePath(base), "profile")
+    return parsed && typeof parsed.arn === "string" && parsed.arn.trim() ? parsed.arn.trim() : null
+  }
+  function loadProfileArn(authState, root) {
     const fromToken = authState && authState.token && authState.token.profileArn
     if (typeof fromToken === "string" && fromToken) return fromToken
-    const parsed = readJsonFile(ctx, kiroProfilePath(ctx), "profile")
-    return parsed && typeof parsed.arn === "string" && parsed.arn.trim() ? parsed.arn.trim() : null
+    return root && root.profileArn ? root.profileArn : null
   }
   function regionFromArn(profileArn) {
     const parts = String(profileArn || "").split(":")
     return parts.length > 3 && parts[3] ? parts[3] : DEFAULT_REGION
   }
-  function readStateValue(ctx, key) {
+  function readStateValue(ctx, dbPath, key) {
+    const sql = "SELECT value FROM ItemTable WHERE key = '" + String(key).replace(/'/g, "''") + "' LIMIT 1;"
     try {
-      const sql = "SELECT value FROM ItemTable WHERE key = '" + String(key).replace(/'/g, "''") + "' LIMIT 1;"
-      const rows = ctx.util.tryParseJson(ctx.host.sqlite.query(kiroStateDb(ctx), sql))
-      return Array.isArray(rows) && rows.length && typeof rows[0].value === "string" ? rows[0].value : null
+      const rows = ctx.util.tryParseJson(ctx.host.sqlite.query(dbPath, sql))
+      if (Array.isArray(rows) && rows.length && typeof rows[0].value === "string") return rows[0].value
     } catch (e) {
       ctx.host.log.warn("Kiro sqlite read failed: " + String(e))
-      return null
     }
+    return null
   }
   function normalizePool(ctx, raw, config) {
     if (!raw || typeof raw !== "object") return null
@@ -158,8 +167,8 @@
       bonuses,
     }
   }
-  function normalizeCachedState(ctx) {
-    const parsed = ctx.util.tryParseJson(readStateValue(ctx, STATE_KEY))
+  function normalizeCachedState(ctx, raw) {
+    const parsed = ctx.util.tryParseJson(raw)
     const usageState = parsed && parsed["kiro.resourceNotifications.usageState"]
     if (!usageState || !Array.isArray(usageState.usageBreakdowns)) return null
     const usageBreakdowns = usageState.usageBreakdowns.map((item) => normalizeBreakdown(ctx, item)).filter(Boolean)
@@ -192,15 +201,16 @@
     }
     return null
   }
-  function loadLoggedState(ctx) {
+  function loadLoggedState(ctx, base) {
+    const logsRoot = kiroLogsRoot(base)
     let sessions = []
     try {
-      sessions = ctx.host.fs.listDir(kiroLogsRoot(ctx)).slice().sort().reverse()
+      sessions = ctx.host.fs.listDir(logsRoot).slice().sort().reverse()
     } catch {
       return null
     }
     for (let i = 0; i < sessions.length && i < 12; i += 1) {
-      const sessionRoot = kiroLogsRoot(ctx) + "/" + sessions[i]
+      const sessionRoot = logsRoot + "/" + sessions[i]
       let windows = []
       try {
         windows = ctx.host.fs.listDir(sessionRoot).slice().sort().reverse()
@@ -219,6 +229,24 @@
       }
     }
     return null
+  }
+  function loadKiroRoot(ctx, base) {
+    const rawState = readStateValue(ctx, kiroStateDbPath(base), STATE_KEY)
+    return {
+      profileArn: loadRootProfileArn(ctx, base),
+      cachedState: normalizeCachedState(ctx, rawState),
+      loggedState: loadLoggedState(ctx, base),
+    }
+  }
+  function selectKiroRoot(ctx) {
+    const roots = kiroBaseDirs(ctx)
+    let fallback = null
+    for (let i = 0; i < roots.length; i += 1) {
+      const root = loadKiroRoot(ctx, roots[i])
+      if (root.profileArn || root.cachedState || root.loggedState) return root
+      if (!fallback) fallback = root
+    }
+    return fallback || { profileArn: null, cachedState: null, loggedState: null }
   }
   function buildUserAgent(ctx) {
     return "QuackQuota/" + String(ctx.app && ctx.app.version ? ctx.app.version : "0.0.0")
@@ -261,8 +289,8 @@
     saveAuthState(ctx, authState)
     return authState.token.accessToken
   }
-  function fetchLiveState(ctx, authState, nowMs) {
-    const profileArn = loadProfileArn(ctx, authState)
+  function fetchLiveState(ctx, authState, nowMs, root) {
+    const profileArn = loadProfileArn(authState, root)
     if (!profileArn) return null
     const url =
       "https://q." +
@@ -368,13 +396,14 @@
     const nowMs = ctx.util.parseDateMs(ctx.nowIso) || Date.now()
     const authState = loadAuthState(ctx)
     if (!authState || !authState.token || !authState.token.refreshToken) throw LOGIN_HINT
-    const localState = normalizeCachedState(ctx)
-    const loggedState = loadLoggedState(ctx)
+    const root = selectKiroRoot(ctx)
+    const localState = root.cachedState
+    const loggedState = root.loggedState
     let liveState = null
     let liveError = null
     if (shouldTryLive(localState, loggedState, nowMs)) {
       try {
-        liveState = fetchLiveState(ctx, authState, nowMs)
+        liveState = fetchLiveState(ctx, authState, nowMs, root)
       } catch (e) {
         liveError = e
         ctx.host.log.warn("Kiro live fallback failed: " + String(e))

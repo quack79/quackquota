@@ -38,62 +38,106 @@ mod mac {
         CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt, tauri_panel,
     };
 
-    fn monitor_contains_physical_point(
-        origin_x: f64,
-        origin_y: f64,
-        width: f64,
-        height: f64,
-        point_x: f64,
-        point_y: f64,
-    ) -> bool {
-        point_x >= origin_x
-            && point_x < origin_x + width
-            && point_y >= origin_y
-            && point_y < origin_y + height
+    /// Gap in logical points between the bottom of the menu-bar icon (and menu
+    /// bar) and the panel's top edge.
+    const PANEL_TOP_GAP: f64 = 4.0;
+    /// Keep a horizontally clamped panel clear of the screen edges.
+    const PANEL_SIDE_MARGIN: f64 = 8.0;
+
+    /// A rectangle in Cocoa global screen points (bottom-left origin, y up).
+    /// AppKit's `NSScreen` frame/visibleFrame and the status-item button
+    /// window frame all share this space, independent of per-display backing
+    /// scale factors.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct LogicalRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+
+    impl LogicalRect {
+        fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+            Self { x, y, w, h }
+        }
+
+        fn right(&self) -> f64 {
+            self.x + self.w
+        }
+
+        fn top(&self) -> f64 {
+            self.y + self.h
+        }
+    }
+
+    /// Top-left of the panel in Cocoa global points: centered under the
+    /// clicked menu-bar icon, clamped horizontally inside the visible frame of
+    /// the screen that owns the status item, with its top edge just below the
+    /// menu bar. `setFrameTopLeftPoint:` consumes this point directly.
+    fn panel_top_left(icon: LogicalRect, visible: LogicalRect, panel_width: f64) -> (f64, f64) {
+        let icon_center_x = icon.x + icon.w / 2.0;
+        let centered_x = icon_center_x - panel_width / 2.0;
+        let min_x = visible.x + PANEL_SIDE_MARGIN;
+        let max_x = visible.right() - panel_width - PANEL_SIDE_MARGIN;
+        // If the panel is wider than the usable screen width, pin its left
+        // edge to the screen instead of letting the margins invert.
+        let panel_x = if max_x < min_x {
+            visible.x
+        } else {
+            centered_x.clamp(min_x, max_x)
+        };
+
+        // Drop the panel just below the icon/menu bar. With an auto-hidden menu
+        // bar the status item can sit above the visible frame, so never let the
+        // top edge rise above the visible frame.
+        let panel_top = (icon.y - PANEL_TOP_GAP).min(visible.top());
+        (panel_x, panel_top)
+    }
+
+    fn cocoa_rect(x: f64, y: f64, w: f64, h: f64) -> LogicalRect {
+        LogicalRect::new(x, y, w, h)
+    }
+
+    /// Read the status item's button window frame and the visible frame of the
+    /// screen that item is on, both in Cocoa global points. Using the status
+    /// item's own `NSScreen` avoids picking the wrong display when monitors
+    /// have different scale factors.
+    fn status_item_placement(app_handle: &AppHandle) -> Option<(LogicalRect, LogicalRect)> {
+        let tray = app_handle.tray_by_id("tray")?;
+        tray.with_inner_tray_icon(|inner| {
+            let mtm = objc2_foundation::MainThreadMarker::new()?;
+            let status_item = inner.ns_status_item()?;
+            let button = status_item.button(mtm)?;
+            let window = button.window()?;
+            let frame = window.frame();
+            let icon = cocoa_rect(
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+            );
+            let screen = window
+                .screen()
+                .or_else(|| objc2_app_kit::NSScreen::mainScreen(mtm))?;
+            let visible_frame = screen.visibleFrame();
+            let visible = cocoa_rect(
+                visible_frame.origin.x,
+                visible_frame.origin.y,
+                visible_frame.size.width,
+                visible_frame.size.height,
+            );
+            Some((icon, visible))
+        })
+        .map_err(|error| {
+            log::warn!("Failed to read status item placement: {}", error);
+        })
+        .ok()
+        .flatten()
     }
 
     unsafe fn set_panel_frame_top_left(panel: &tauri_nspanel::NSPanel, x: f64, y: f64) {
         let point = tauri_nspanel::NSPoint::new(x, y);
         let _: () = objc2::msg_send![panel, setFrameTopLeftPoint: point];
-    }
-
-    fn set_panel_top_left_immediately(
-        window: &tauri::WebviewWindow,
-        app_handle: &AppHandle,
-        panel_x: f64,
-        panel_y: f64,
-        primary_logical_h: f64,
-    ) {
-        let Ok(panel_handle) = app_handle.get_webview_panel("main") else {
-            return;
-        };
-
-        let target_x = panel_x;
-        let target_y = primary_logical_h - panel_y;
-
-        if objc2_foundation::MainThreadMarker::new().is_some() {
-            unsafe {
-                set_panel_frame_top_left(panel_handle.as_panel(), target_x, target_y);
-            }
-            return;
-        }
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let panel_handle = panel_handle.clone();
-
-        if let Err(error) = window.run_on_main_thread(move || {
-            unsafe {
-                set_panel_frame_top_left(panel_handle.as_panel(), target_x, target_y);
-            }
-            let _ = tx.send(());
-        }) {
-            log::warn!("Failed to position panel on main thread: {}", error);
-            return;
-        }
-
-        if rx.recv().is_err() {
-            log::warn!("Failed waiting for panel position on main thread");
-        }
     }
 
     /// Get the existing panel or initialize it. `Some` if available, `None` on error.
@@ -119,73 +163,119 @@ mod mac {
         };
     }
 
-    /// Retrieve the tray icon rect and position the panel beneath it.
+    /// Position the panel under the status item on the status item's own
+    /// screen.
     fn position_panel_from_tray(app_handle: &AppHandle) {
-        let Some(tray) = app_handle.tray_by_id("tray") else {
-            log::debug!("position_panel_from_tray: tray icon not found");
+        position_panel_under_status_item(app_handle);
+    }
+
+    fn position_panel_under_status_item(app_handle: &AppHandle) {
+        run_on_main_thread(app_handle, position_panel_under_status_item_main);
+    }
+
+    fn position_panel_under_status_item_main(app_handle: &AppHandle) {
+        let Ok(panel) = app_handle.get_webview_panel("main") else {
+            log::debug!("position_panel: panel not initialized");
             return;
         };
-        match tray.rect() {
-            Ok(Some(rect)) => {
-                position_panel_at_tray_icon(app_handle, rect.position, rect.size);
-            }
-            Ok(None) => {
-                log::debug!("position_panel_from_tray: tray rect not available yet");
-            }
-            Err(e) => {
-                log::warn!("position_panel_from_tray: failed to get tray rect: {}", e);
-            }
+
+        let Some((icon, visible)) = status_item_placement(app_handle) else {
+            log::warn!("position_panel: status item placement unavailable");
+            return;
+        };
+
+        let panel_width = panel.as_panel().frame().size.width;
+        let panel_width = if panel_width.is_finite() && panel_width > 0.0 {
+            panel_width
+        } else {
+            let conf: serde_json::Value =
+                serde_json::from_str(include_str!("../tauri.conf.json"))
+                    .expect("tauri.conf.json must be valid JSON");
+            conf["app"]["windows"][0]["width"]
+                .as_f64()
+                .expect("width must be set in tauri.conf.json")
+        };
+
+        let (panel_x, panel_top) = panel_top_left(icon, visible, panel_width);
+        unsafe {
+            set_panel_frame_top_left(panel.as_panel(), panel_x, panel_top);
+        }
+    }
+
+    /// Run an AppKit/NSPanel action on the main thread. Tray clicks and menu
+    /// events arrive on the main thread already; the single-instance callback
+    /// and some Tauri commands run on a worker thread, and AppKit traps when
+    /// touched off the main thread.
+    fn run_on_main_thread<F>(app_handle: &AppHandle, action: F)
+    where
+        F: FnOnce(&AppHandle) + Send + 'static,
+    {
+        if objc2_foundation::MainThreadMarker::new().is_some() {
+            action(app_handle);
+            return;
+        }
+        let handle = app_handle.clone();
+        if let Err(error) = app_handle.run_on_main_thread(move || action(&handle)) {
+            log::warn!("Failed to dispatch panel action to the main thread: {}", error);
         }
     }
 
     /// Show the panel (initializing if needed), positioned under the tray icon.
     pub fn show_panel(app_handle: &AppHandle) {
-        if let Some(panel) = get_or_init_panel!(app_handle) {
-            panel.show_and_make_key();
-            position_panel_from_tray(app_handle);
-        }
+        run_on_main_thread(app_handle, |app_handle| {
+            if let Some(panel) = get_or_init_panel!(app_handle) {
+                panel.show_and_make_key();
+                position_panel_from_tray(app_handle);
+            }
+        });
     }
 
     /// Hide the panel if it exists.
     pub fn hide_panel(app_handle: &AppHandle) {
-        if let Ok(panel) = app_handle.get_webview_panel("main") {
-            panel.hide();
-        }
+        run_on_main_thread(app_handle, |app_handle| {
+            if let Ok(panel) = app_handle.get_webview_panel("main") {
+                panel.hide();
+            }
+        });
     }
 
     /// Toggle panel visibility. Used by the global shortcut handler.
     pub fn toggle_panel(app_handle: &AppHandle) {
-        let Some(panel) = get_or_init_panel!(app_handle) else {
-            return;
-        };
+        run_on_main_thread(app_handle, |app_handle| {
+            let Some(panel) = get_or_init_panel!(app_handle) else {
+                return;
+            };
 
-        if panel.is_visible() {
-            log::debug!("toggle_panel: hiding panel");
-            panel.hide();
-        } else {
-            log::debug!("toggle_panel: showing panel");
-            panel.show_and_make_key();
-            position_panel_from_tray(app_handle);
-        }
+            if panel.is_visible() {
+                log::debug!("toggle_panel: hiding panel");
+                panel.hide();
+            } else {
+                log::debug!("toggle_panel: showing panel");
+                panel.show_and_make_key();
+                position_panel_from_tray(app_handle);
+            }
+        });
     }
 
     /// Handle a left-click on the tray icon: toggle the panel, positioning it at
     /// the clicked icon rect when showing.
     pub fn handle_tray_click(app_handle: &AppHandle, position: Position, size: Size) {
-        let Some(panel) = get_or_init_panel!(app_handle) else {
-            return;
-        };
+        run_on_main_thread(app_handle, move |app_handle| {
+            let Some(panel) = get_or_init_panel!(app_handle) else {
+                return;
+            };
 
-        if panel.is_visible() {
-            log::debug!("tray click: hiding panel");
-            panel.hide();
-            return;
-        }
-        log::debug!("tray click: showing panel");
+            if panel.is_visible() {
+                log::debug!("tray click: hiding panel");
+                panel.hide();
+                return;
+            }
+            log::debug!("tray click: showing panel");
 
-        // macOS quirk: must show window before positioning to another monitor
-        panel.show_and_make_key();
-        position_panel_at_tray_icon(app_handle, position, size);
+            // macOS quirk: must show window before positioning to another monitor
+            panel.show_and_make_key();
+            position_panel_at_tray_icon(app_handle, position, size);
+        });
     }
 
     // Define our panel class and event handler together
@@ -203,6 +293,19 @@ mod mac {
     }
 
     pub fn init(app_handle: &tauri::AppHandle) -> tauri::Result<()> {
+        if objc2_foundation::MainThreadMarker::new().is_none() {
+            let handle = app_handle.clone();
+            app_handle.run_on_main_thread(move || {
+                if let Err(error) = init_on_main_thread(&handle) {
+                    log::error!("Failed to init panel on main thread: {}", error);
+                }
+            })?;
+            return Ok(());
+        }
+        init_on_main_thread(app_handle)
+    }
+
+    fn init_on_main_thread(app_handle: &tauri::AppHandle) -> tauri::Result<()> {
         if app_handle.get_webview_panel("main").is_ok() {
             return Ok(());
         }
@@ -246,94 +349,15 @@ mod mac {
         Ok(())
     }
 
+    /// Position the panel under the clicked tray/status item. The tray-provided
+    /// physical rect is ignored on macOS because the status item's own
+    /// `NSScreen` and Cocoa frame are authoritative across mixed-DPI displays.
     pub fn position_panel_at_tray_icon(
         app_handle: &tauri::AppHandle,
-        icon_position: Position,
-        icon_size: Size,
+        _icon_position: Position,
+        _icon_size: Size,
     ) {
-        let window = app_handle.get_webview_window("main").unwrap();
-
-        let (icon_phys_x, icon_phys_y) = match &icon_position {
-            Position::Physical(pos) => (pos.x as f64, pos.y as f64),
-            Position::Logical(pos) => (pos.x, pos.y),
-        };
-        let (icon_phys_w, icon_phys_h) = match &icon_size {
-            Size::Physical(s) => (s.width as f64, s.height as f64),
-            Size::Logical(s) => (s.width, s.height),
-        };
-
-        let monitors = window.available_monitors().expect("failed to get monitors");
-        let primary_logical_h = window
-            .primary_monitor()
-            .ok()
-            .flatten()
-            .map(|m| m.size().height as f64 / m.scale_factor())
-            .unwrap_or(0.0);
-
-        let icon_center_x = icon_phys_x + (icon_phys_w / 2.0);
-        let icon_center_y = icon_phys_y + (icon_phys_h / 2.0);
-
-        let found_monitor = monitors.iter().find(|monitor| {
-            let origin = monitor.position();
-            let size = monitor.size();
-            monitor_contains_physical_point(
-                origin.x as f64,
-                origin.y as f64,
-                size.width as f64,
-                size.height as f64,
-                icon_center_x,
-                icon_center_y,
-            )
-        });
-
-        let monitor = match found_monitor {
-            Some(m) => m.clone(),
-            None => {
-                log::warn!(
-                    "No monitor found for tray rect center at ({:.0}, {:.0}), using primary",
-                    icon_center_x,
-                    icon_center_y
-                );
-                match window.primary_monitor() {
-                    Ok(Some(m)) => m,
-                    _ => return,
-                }
-            }
-        };
-
-        let target_scale = monitor.scale_factor();
-        let mon_phys_x = monitor.position().x as f64;
-        let mon_phys_y = monitor.position().y as f64;
-        let mon_logical_x = mon_phys_x / target_scale;
-        let mon_logical_y = mon_phys_y / target_scale;
-
-        let icon_logical_x = mon_logical_x + (icon_phys_x - mon_phys_x) / target_scale;
-        let icon_logical_y = mon_logical_y + (icon_phys_y - mon_phys_y) / target_scale;
-        let icon_logical_w = icon_phys_w / target_scale;
-        let icon_logical_h = icon_phys_h / target_scale;
-
-        // Read panel width from the window, converted to logical points.
-        let panel_width = match (window.outer_size(), window.scale_factor()) {
-            (Ok(s), Ok(win_scale)) => s.width as f64 / win_scale,
-            _ => {
-                let conf: serde_json::Value =
-                    serde_json::from_str(include_str!("../tauri.conf.json"))
-                        .expect("tauri.conf.json must be valid JSON");
-                conf["app"]["windows"][0]["width"]
-                    .as_f64()
-                    .expect("width must be set in tauri.conf.json")
-            }
-        };
-
-        let icon_center_x = icon_logical_x + (icon_logical_w / 2.0);
-        let panel_x = icon_center_x - (panel_width / 2.0);
-        let nudge_up: f64 = 6.0;
-        // Clamp to the monitor's top edge: when the menu bar is set to auto-hide,
-        // the tray rect sits above the visible screen, which would otherwise push
-        // the panel's top edge off-screen and clip it.
-        let panel_y = (icon_logical_y + icon_logical_h - nudge_up).max(mon_logical_y);
-
-        set_panel_top_left_immediately(&window, app_handle, panel_x, panel_y, primary_logical_h);
+        position_panel_under_status_item(app_handle);
     }
 
     /// The NSPanel is anchored under the menu bar and can't be dragged.
@@ -341,6 +365,89 @@ mod mac {
 
     /// No saved position on macOS; nothing to reset.
     pub fn reset_position(_app_handle: &AppHandle) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn assert_close(actual: f64, expected: f64) {
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "expected {expected}, got {actual}"
+            );
+        }
+
+        // Primary screen 1920x1080 in Cocoa points: 24pt menu bar at the top.
+        const VISIBLE: LogicalRect =
+            LogicalRect { x: 0.0, y: 0.0, w: 1920.0, h: 1056.0 };
+
+        #[test]
+        fn centers_panel_under_menu_bar_icon() {
+            // Status item window sits in the menu bar: y 1056..1080 points.
+            let icon = LogicalRect::new(1700.0, 1056.0, 22.0, 24.0);
+            let (x, y) = panel_top_left(icon, VISIBLE, 400.0);
+            assert_close(x, 1700.0 + 11.0 - 200.0);
+            assert_close(y, 1056.0 - PANEL_TOP_GAP);
+        }
+
+        #[test]
+        fn clamps_panel_horizontally_inside_screen() {
+            let right_icon = LogicalRect::new(1890.0, 1056.0, 22.0, 24.0);
+            let (right_x, _) = panel_top_left(right_icon, VISIBLE, 400.0);
+            assert_close(right_x, 1920.0 - 400.0 - PANEL_SIDE_MARGIN);
+
+            let left_icon = LogicalRect::new(0.0, 1056.0, 22.0, 24.0);
+            let (left_x, _) = panel_top_left(left_icon, VISIBLE, 400.0);
+            assert_close(left_x, PANEL_SIDE_MARGIN);
+        }
+
+        #[test]
+        fn secondary_screen_uses_its_own_visible_frame() {
+            // 4K second display at 200% left of a 1x primary, expressed in
+            // Cocoa points: visible frame x -1920..0. The status item lives on
+            // that screen, so the panel must clamp to that screen's visible
+            // frame, not the primary monitor's work area.
+            let visible = LogicalRect::new(-1920.0, 0.0, 1920.0, 1056.0);
+            let mid_icon = LogicalRect::new(-1200.0, 1056.0, 22.0, 24.0);
+            let (mid_x, _) = panel_top_left(mid_icon, visible, 400.0);
+            assert_close(mid_x, -1200.0 + 11.0 - 200.0);
+
+            // Icon at the secondary's right edge clamps to that screen's edge.
+            let edge_icon = LogicalRect::new(-22.0, 1056.0, 22.0, 24.0);
+            let (edge_x, _) = panel_top_left(edge_icon, visible, 400.0);
+            assert_close(edge_x, 0.0 - 400.0 - PANEL_SIDE_MARGIN);
+        }
+
+        #[test]
+        fn auto_hidden_menu_bar_icon_above_screen_stays_on_screen() {
+            // Auto-hidden menu bar: visible frame reaches the screen top.
+            let visible = LogicalRect::new(0.0, 0.0, 1920.0, 1080.0);
+            let icon = LogicalRect::new(1700.0, 1080.0, 22.0, 24.0);
+            let (_, y) = panel_top_left(icon, visible, 400.0);
+            assert_close(y, 1080.0 - PANEL_TOP_GAP);
+
+            let above = LogicalRect::new(1700.0, 1104.0, 22.0, 24.0);
+            let (_, y) = panel_top_left(above, visible, 400.0);
+            assert_close(y, 1080.0);
+        }
+
+        #[test]
+        fn oversized_panel_pins_left_edge_to_screen() {
+            let visible = LogicalRect::new(0.0, 0.0, 320.0, 600.0);
+            let icon = LogicalRect::new(140.0, 576.0, 22.0, 24.0);
+            let (x, _) = panel_top_left(icon, visible, 400.0);
+            assert_close(x, 0.0);
+        }
+
+        #[test]
+        fn panel_top_stays_inside_visible_frame_when_menu_bar_is_taller() {
+            // 200% display with a 48pt menu bar: visible top 2112 of 2160.
+            let visible = LogicalRect::new(0.0, 0.0, 1920.0, 2112.0);
+            let icon = LogicalRect::new(900.0, 2112.0, 22.0, 48.0);
+            let (_, y) = panel_top_left(icon, visible, 400.0);
+            assert_close(y, 2112.0 - PANEL_TOP_GAP);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

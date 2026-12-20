@@ -393,7 +393,7 @@
     // This provider authenticates by reading the macOS Perplexity desktop app's
     // local cache (CFURL Cache.db + Apple bplist). There is no native Perplexity
     // app or equivalent credential store on Windows/Linux, so gate to macOS.
-    if (ctx.app && ctx.app.platform !== "macos") {
+    if (ctx.app && (ctx.app.platform === "windows" || ctx.app.platform === "linux")) {
       throw "Only available on macOS (no native Perplexity desktop app on this OS)."
     }
     const session = loadLocalSession(ctx)

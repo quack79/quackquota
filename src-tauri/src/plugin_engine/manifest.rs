@@ -37,6 +37,10 @@ pub struct PluginManifest {
     pub lines: Vec<ManifestLine>,
     #[serde(default)]
     pub links: Vec<PluginLink>,
+    /// Opt-in for host-managed multi-account support (`ctx.account`, account
+    /// discovery/capture hooks, and the account Tauri commands).
+    #[serde(default)]
+    pub accounts: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -488,5 +492,41 @@ mod tests {
         assert_eq!(sanitized.len(), 1);
         assert_eq!(sanitized[0].label, "Status");
         assert_eq!(sanitized[0].url, "https://status.example.com");
+    }
+
+    #[test]
+    fn accounts_capability_defaults_false_and_parses_true() {
+        let without = parse_manifest(
+            r#"
+            {
+              "schemaVersion": 1,
+              "id": "x",
+              "name": "X",
+              "version": "0.0.1",
+              "entry": "plugin.js",
+              "icon": "icon.svg",
+              "brandColor": null,
+              "lines": []
+            }
+            "#,
+        );
+        assert!(!without.accounts);
+
+        let with = parse_manifest(
+            r#"
+            {
+              "schemaVersion": 1,
+              "id": "x",
+              "name": "X",
+              "version": "0.0.1",
+              "entry": "plugin.js",
+              "icon": "icon.svg",
+              "brandColor": null,
+              "accounts": true,
+              "lines": []
+            }
+            "#,
+        );
+        assert!(with.accounts);
     }
 }

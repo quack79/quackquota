@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
 import { ProviderApiKey } from "@/components/provider-api-key"
@@ -6,7 +6,10 @@ import { ProviderApiKey } from "@/components/provider-api-key"
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 
 describe("ProviderApiKey", () => {
-  beforeEach(() => { vi.mocked(invoke).mockResolvedValue(false) })
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset()
+    vi.mocked(invoke).mockResolvedValue(false)
+  })
 
   it("saves a key, clears the password field and refreshes after saving succeeds", async () => {
     const onChanged = vi.fn()
@@ -56,5 +59,30 @@ describe("ProviderApiKey", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalled())
     expect(screen.getByLabelText("API key")).toBeDisabled()
     expect(screen.getByRole("button", { name: "Save key" })).toBeDisabled()
+  })
+
+  it("focuses the key input after the saved-status check finishes when a focus request is pending", async () => {
+    const check = Promise.withResolvers<boolean>()
+    vi.mocked(invoke).mockReturnValue(check.promise)
+    const { rerender } = render(<ProviderApiKey providerId="openrouter" focusRequest={1} />)
+    const input = screen.getByLabelText("API key")
+    expect(input).toBeDisabled()
+    expect(input).not.toHaveFocus()
+
+    rerender(<ProviderApiKey providerId="openrouter" focusRequest={1} />)
+    expect(input).not.toHaveFocus()
+
+    await act(async () => {
+      check.resolve(false)
+    })
+    await waitFor(() => expect(input).toBeEnabled())
+    await waitFor(() => expect(input).toHaveFocus())
+  })
+
+  it("does not focus the input without a focus request", async () => {
+    render(<ProviderApiKey providerId="openrouter" />)
+    const input = screen.getByLabelText("API key")
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).not.toHaveFocus()
   })
 })

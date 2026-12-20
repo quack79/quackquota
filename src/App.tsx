@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import { useShallow } from "zustand/react/shallow"
 import { AppShell } from "@/components/app/app-shell"
 import { useAppPluginViews } from "@/hooks/app/use-app-plugin-views"
@@ -10,14 +11,13 @@ import { useSettingsPluginList } from "@/hooks/app/use-settings-plugin-list"
 import { useSettingsSystemActions } from "@/hooks/app/use-settings-system-actions"
 import { useSettingsTheme } from "@/hooks/app/use-settings-theme"
 import { useTrayIcon } from "@/hooks/app/use-tray-icon"
-import { REFRESH_COOLDOWN_MS, savePluginSettings } from "@/lib/settings"
-import { type PluginContextAction } from "@/components/side-nav"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
+import { useAccountActions } from "@/hooks/app/use-account-actions"
+import type { ProviderAccount } from "@/lib/plugin-types"
 
 const TRAY_PROBE_DEBOUNCE_MS = 500
-const TRAY_SETTINGS_DEBOUNCE_MS = 2000
 
 function App() {
   const {
@@ -35,12 +35,16 @@ function App() {
     setPluginsMeta,
     pluginSettings,
     setPluginSettings,
+    accounts,
+    setAccounts,
   } = useAppPluginStore(
     useShallow((state) => ({
       pluginsMeta: state.pluginsMeta,
       setPluginsMeta: state.setPluginsMeta,
       pluginSettings: state.pluginSettings,
       setPluginSettings: state.setPluginSettings,
+      accounts: state.accounts,
+      setAccounts: state.setAccounts,
     }))
   )
 
@@ -51,6 +55,7 @@ function App() {
     setThemeMode,
     displayMode,
     setDisplayMode,
+    setRowDensity,
     menubarIconStyle,
     setMenubarIconStyle,
     menubarMetric,
@@ -59,6 +64,7 @@ function App() {
     setResetTimerDisplayMode,
     setTimeFormatMode,
     setGlobalShortcut,
+    startOnLogin,
     setStartOnLogin,
   } = useAppPreferencesStore(
     useShallow((state) => ({
@@ -68,6 +74,7 @@ function App() {
       setThemeMode: state.setThemeMode,
       displayMode: state.displayMode,
       setDisplayMode: state.setDisplayMode,
+      setRowDensity: state.setRowDensity,
       menubarIconStyle: state.menubarIconStyle,
       setMenubarIconStyle: state.setMenubarIconStyle,
       menubarMetric: state.menubarMetric,
@@ -76,6 +83,7 @@ function App() {
       setResetTimerDisplayMode: state.setResetTimerDisplayMode,
       setTimeFormatMode: state.setTimeFormatMode,
       setGlobalShortcut: state.setGlobalShortcut,
+      startOnLogin: state.startOnLogin,
       setStartOnLogin: state.setStartOnLogin,
     }))
   )
@@ -84,6 +92,16 @@ function App() {
   const handleProbeResult = useCallback(() => {
     scheduleProbeTrayUpdateRef.current()
   }, [])
+
+  const refreshAccountsAfterProbe = useCallback(() => {
+    invoke<ProviderAccount[]>("list_accounts")
+      .then((list) => {
+        if (Array.isArray(list)) setAccounts(list)
+      })
+      .catch((error) => {
+        console.error("Failed to refresh accounts after probe:", error)
+      })
+  }, [setAccounts])
 
   const {
     pluginStates,
@@ -99,6 +117,7 @@ function App() {
     pluginSettings,
     autoUpdateInterval,
     onProbeResult: handleProbeResult,
+    onBatchComplete: refreshAccountsAfterProbe,
   })
 
   const { scheduleTrayIconUpdate, traySettingsPreview } = useTrayIcon({
@@ -120,9 +139,11 @@ function App() {
   const { applyStartOnLogin } = useSettingsBootstrap({
     setPluginSettings,
     setPluginsMeta,
+    setAccounts,
     setAutoUpdateInterval,
     setThemeMode,
     setDisplayMode,
+    setRowDensity,
     setMenubarIconStyle,
     setMenubarMetric,
     setResetTimerDisplayMode,
@@ -160,8 +181,10 @@ function App() {
     handleAutoUpdateIntervalChange,
     handleGlobalShortcutChange,
     handleStartOnLoginChange,
+    startOnLoginError,
   } = useSettingsSystemActions({
     pluginSettings,
+    startOnLogin,
     setAutoUpdateInterval,
     setAutoUpdateNextAt,
     setGlobalShortcut,
@@ -172,6 +195,7 @@ function App() {
   const {
     handleReorder,
     handleToggle,
+    handleSetEnabled,
   } = useSettingsPluginActions({
     pluginSettings,
     setPluginSettings,
@@ -186,74 +210,42 @@ function App() {
     pluginsMeta,
   })
 
-  const { displayPlugins, navPlugins, selectedPlugin } = useAppPluginViews({
+  const {
+    onAddAccount,
+    onCaptureAccount,
+    onUpdateAccount,
+    onRemoveAccount,
+    onDiscoverAccounts,
+  } = useAccountActions({ setAccounts, startBatch })
+
+  const { displayPlugins, selectedPlugin } = useAppPluginViews({
     activeView,
     setActiveView,
     pluginSettings,
     pluginsMeta,
     pluginStates,
+    accounts,
   })
-
-  const pluginSettingsRef = useRef(pluginSettings)
-  useEffect(() => {
-    pluginSettingsRef.current = pluginSettings
-  }, [pluginSettings])
-
-  const handlePluginContextAction = useCallback(
-    (pluginId: string, action: PluginContextAction) => {
-      if (action === "reload") {
-        handleRetryPlugin(pluginId)
-        return
-      }
-
-      const currentSettings = pluginSettingsRef.current
-      if (!currentSettings) return
-      const alreadyDisabled = currentSettings.disabled.includes(pluginId)
-      if (alreadyDisabled) return
-
-      const nextSettings = {
-        ...currentSettings,
-        disabled: [...currentSettings.disabled, pluginId],
-      }
-      setPluginSettings(nextSettings)
-      scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin toggle:", error)
-      })
-
-      if (activeView === pluginId) {
-        setActiveView("home")
-      }
-    },
-    [activeView, handleRetryPlugin, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
-  )
-
-  const isPluginRefreshAvailable = useCallback(
-    (pluginId: string) => {
-      const pluginState = pluginStates[pluginId]
-      if (!pluginState) return true
-      if (pluginState.loading) return false
-      if (!pluginState.lastManualRefreshAt) return true
-      return Date.now() - pluginState.lastManualRefreshAt >= REFRESH_COOLDOWN_MS
-    },
-    [pluginStates]
-  )
 
   return (
     <AppShell
       onRefreshAll={handleRefreshAll}
-      navPlugins={navPlugins}
       displayPlugins={displayPlugins}
       settingsPlugins={settingsPlugins}
       autoUpdateNextAt={autoUpdateNextAt}
       selectedPlugin={selectedPlugin}
-      onPluginContextAction={handlePluginContextAction}
-      isPluginRefreshAvailable={isPluginRefreshAvailable}
-      onNavReorder={handleReorder}
       appContentProps={{
+        accounts,
+        onAddAccount,
+        onUpdateAccount,
+        onRemoveAccount,
+        onCaptureAccount,
+        onDiscoverAccounts,
         onRetryPlugin: handleRetryPlugin,
         onReorder: handleReorder,
         onToggle: handleToggle,
+        onSetEnabled: handleSetEnabled,
+        onOpenSettings: () => setActiveView("settings"),
         onAutoUpdateIntervalChange: handleAutoUpdateIntervalChange,
         onThemeModeChange: handleThemeModeChange,
         onDisplayModeChange: handleDisplayModeChange,
@@ -264,6 +256,7 @@ function App() {
         onMenubarMetricChange: handleMenubarMetricChange,
         traySettingsPreview,
         onGlobalShortcutChange: handleGlobalShortcutChange,
+        startOnLoginError,
         onStartOnLoginChange: handleStartOnLoginChange,
       }}
     />

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { openUrl } from "@tauri-apps/plugin-opener"
-import { Button } from "@/components/ui/button"
+import { QqButton } from "@/components/qq/qq-button"
 import {
   loadLegacyQuotaQuackNoticeDismissed,
   saveLegacyQuotaQuackNoticeDismissed,
@@ -66,23 +66,26 @@ export function LegacyInstallNotice() {
   return (
     <div
       role="status"
-      className="mt-2 flex w-full flex-col gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-sm text-popover-foreground"
+      className="mx-[11px] mb-1.5 flex w-[calc(100%-22px)] flex-col gap-2 rounded-lg bg-qq-surface px-[10px] py-[9px] text-[12px] text-qq-ink"
     >
       <p className="min-w-0">
         QuotaQuack is still installed. QuackQuota has replaced it and copied your settings, so you can remove the old app.
       </p>
       <div className="flex flex-wrap items-center justify-end gap-1">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
+        <QqButton
+          variant="primary"
+          className="min-h-7 px-2 text-[12px]"
           onClick={handleOpenInstalledApps}
         >
           Open Installed apps
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={handleDismiss}>
+        </QqButton>
+        <QqButton
+          variant="dim"
+          className="min-h-7 px-2 text-[12px]"
+          onClick={handleDismiss}
+        >
           Dismiss
-        </Button>
+        </QqButton>
       </div>
     </div>
   )

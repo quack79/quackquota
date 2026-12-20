@@ -616,4 +616,34 @@ describe("kimi plugin", () => {
     expect(weekly).toBeTruthy()
     expect(weekly.used).toBe(25)
   })
+
+  it("reads credentials from the macOS login path", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    const nowSec = Math.floor(Date.now() / 1000)
+    ctx.host.fs.writeText(
+      CRED_PATH,
+      JSON.stringify({
+        access_token: "mac-token",
+        expires_at: nowSec + 3600,
+      })
+    )
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({
+        usage: { limit: "100", remaining: "80", resetTime: "2099-02-11T00:00:00Z" },
+        limits: [
+          {
+            window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+            detail: { limit: "100", remaining: "80", resetTime: "2099-02-07T00:00:00Z" },
+          },
+        ],
+      }),
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(ctx.host.fs.exists(CRED_PATH)).toBe(true)
+    expect(result.lines.find((line) => line.label === "Session")).toBeTruthy()
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer mac-token")
+  })
 })

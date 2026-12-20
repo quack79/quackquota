@@ -376,4 +376,15 @@ describe("amp plugin", () => {
     expect(result.lines[0].limit).toBe(2000)
     expect(result.lines[0].used).toBeCloseTo(999.50, 2)
   })
+
+  it("reads secrets from the macOS login path", async () => {
+    var ctx = makeCtx()
+    ctx.app.platform = "macos"
+    writeSecrets(ctx, "mac-api-key")
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    var plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.fs.exists(SECRETS_FILE)).toBe(true)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer mac-api-key")
+  })
 })

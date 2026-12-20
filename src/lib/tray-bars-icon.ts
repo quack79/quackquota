@@ -1,4 +1,5 @@
 import { Image } from "@tauri-apps/api/image"
+import menubarTemplateSvg from "../../branding/quackquota-menubar-template.svg?raw"
 import type { MenubarIconStyle } from "@/lib/settings"
 import type { TrayPrimaryBar } from "@/lib/tray-primary-progress"
 
@@ -397,6 +398,20 @@ export async function renderTrayBarsIcon(args: {
   })
   const rgba = await rasterizeSvgToRgba(svg, layout.width, layout.height)
   return await Image.new(rgba, layout.width, layout.height)
+}
+
+/**
+ * Rasterises the monochrome QuackQuota mark used when no provider is feeding
+ * the menu bar icon. Produces black + alpha pixels so macOS can tint it as a
+ * template image.
+ */
+export async function renderTrayTemplateIcon(sizePx: number): Promise<Image> {
+  const svg = menubarTemplateSvg.replace(
+    "<svg",
+    `<svg width="${sizePx}" height="${sizePx}"`
+  )
+  const rgba = await rasterizeSvgToRgba(svg, sizePx, sizePx)
+  return await Image.new(rgba, sizePx, sizePx)
 }
 
 export function getTrayIconSizePx(devicePixelRatio: number | undefined): number {

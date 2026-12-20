@@ -16,6 +16,7 @@ const {
   loadMenubarMetricMock,
   loadPluginSettingsMock,
   loadResetTimerDisplayModeMock,
+  loadRowDensityMock,
   loadStartOnLoginMock,
   loadThemeModeMock,
   loadTimeFormatModeMock,
@@ -38,6 +39,7 @@ const {
   loadMenubarMetricMock: vi.fn(),
   loadPluginSettingsMock: vi.fn(),
   loadResetTimerDisplayModeMock: vi.fn(),
+  loadRowDensityMock: vi.fn(),
   loadStartOnLoginMock: vi.fn(),
   loadThemeModeMock: vi.fn(),
   loadTimeFormatModeMock: vi.fn(),
@@ -66,6 +68,7 @@ vi.mock("@/lib/settings", () => ({
   DEFAULT_MENUBAR_ICON_STYLE: "provider",
   DEFAULT_MENUBAR_METRIC: "default",
   DEFAULT_RESET_TIMER_DISPLAY_MODE: "relative",
+  DEFAULT_ROW_DENSITY: "comfortable",
   DEFAULT_START_ON_LOGIN: false,
   DEFAULT_THEME_MODE: "system",
   DEFAULT_TIME_FORMAT_MODE: "auto",
@@ -77,6 +80,7 @@ vi.mock("@/lib/settings", () => ({
   loadMenubarMetric: loadMenubarMetricMock,
   loadPluginSettings: loadPluginSettingsMock,
   loadResetTimerDisplayMode: loadResetTimerDisplayModeMock,
+  loadRowDensity: loadRowDensityMock,
   loadStartOnLogin: loadStartOnLoginMock,
   loadThemeMode: loadThemeModeMock,
   loadTimeFormatMode: loadTimeFormatModeMock,
@@ -95,6 +99,7 @@ function createArgs() {
     setAutoUpdateInterval: vi.fn(),
     setThemeMode: vi.fn(),
     setDisplayMode: vi.fn(),
+    setRowDensity: vi.fn(),
     setResetTimerDisplayMode: vi.fn(),
     setTimeFormatMode: vi.fn(),
     setGlobalShortcut: vi.fn(),
@@ -124,6 +129,7 @@ describe("useSettingsBootstrap", () => {
     loadMenubarMetricMock.mockReset()
     loadPluginSettingsMock.mockReset()
     loadResetTimerDisplayModeMock.mockReset()
+    loadRowDensityMock.mockReset()
     loadStartOnLoginMock.mockReset()
     loadThemeModeMock.mockReset()
     loadTimeFormatModeMock.mockReset()
@@ -151,6 +157,7 @@ describe("useSettingsBootstrap", () => {
     loadThemeModeMock.mockResolvedValue("dark")
     loadDisplayModeMock.mockResolvedValue("used")
     loadResetTimerDisplayModeMock.mockResolvedValue("relative")
+    loadRowDensityMock.mockResolvedValue("comfortable")
     loadTimeFormatModeMock.mockResolvedValue("auto")
     loadGlobalShortcutMock.mockResolvedValue("CommandOrControl+Shift+O")
     loadMenubarIconStyleMock.mockResolvedValue("provider")
@@ -216,6 +223,17 @@ describe("useSettingsBootstrap", () => {
     })
 
     errorSpy.mockRestore()
+  })
+
+  it("applies the stored row density", async () => {
+    loadRowDensityMock.mockResolvedValueOnce("compact")
+    const args = createArgs()
+
+    renderHook(() => useSettingsBootstrap(args))
+
+    await waitFor(() => {
+      expect(args.setRowDensity).toHaveBeenCalledWith("compact")
+    })
   })
 
   it("hydrates cards from cached usage snapshots before the live probe", async () => {
@@ -285,5 +303,158 @@ describe("useSettingsBootstrap", () => {
       expect(args.setPluginSettings).toHaveBeenCalledWith(migratedSettings)
       expect(args.startBatch).toHaveBeenCalledWith(["devin"])
     })
+  })
+
+  it("loads accounts and seeds loading for enabled extra accounts", async () => {
+    const accounts = [
+      {
+        id: "codex",
+        providerId: "codex",
+        kind: "default",
+        displayLabel: "Current login",
+        enabled: true,
+      },
+      {
+        id: "codex:abcd1234",
+        providerId: "codex",
+        kind: "folder",
+        displayLabel: "Work",
+        configDir: "C:\\work\\.codex",
+        enabled: true,
+      },
+      {
+        id: "codex:beef5678",
+        providerId: "codex",
+        kind: "vault",
+        displayLabel: "Paused",
+        enabled: false,
+      },
+      {
+        id: "codex:cafe0000",
+        providerId: "codex",
+        kind: "vault",
+        displayLabel: "Saved",
+        enabled: true,
+        matchesDefault: true,
+      },
+    ]
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "codex",
+            name: "Codex",
+            iconUrl: "/codex.svg",
+            brandColor: "#000000",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") return accounts
+      return null
+    })
+    normalizePluginSettingsMock.mockImplementation((stored) => stored)
+    arePluginSettingsEqualMock.mockReturnValue(true)
+    const args = { ...createArgs(), setAccounts: vi.fn() }
+
+    renderHook(() => useSettingsBootstrap(args as never))
+
+    await waitFor(() => {
+      expect(args.setAccounts).toHaveBeenCalledWith(accounts)
+      expect(args.setLoadingForPlugins).toHaveBeenCalledWith([
+        "codex",
+        "codex:abcd1234",
+      ])
+      expect(args.startBatch).toHaveBeenCalledWith(["codex"])
+    })
+  })
+
+  it("falls back to no accounts when list_accounts fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_plugins") {
+        return [
+          {
+            id: "codex",
+            name: "Codex",
+            iconUrl: "/codex.svg",
+            brandColor: "#000000",
+            lines: [],
+            primaryCandidates: [],
+          },
+        ]
+      }
+      if (command === "list_accounts") throw new Error("no registry")
+      return null
+    })
+    const args = { ...createArgs(), setAccounts: vi.fn() }
+
+    renderHook(() => useSettingsBootstrap(args as never))
+
+    await waitFor(() => {
+      expect(args.setAccounts).toHaveBeenCalledWith([])
+      expect(args.startBatch).toHaveBeenCalledWith(["codex"])
+    })
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
+  it("skips startup autostart reconciliation when the setting cannot be loaded", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    loadStartOnLoginMock.mockRejectedValueOnce(new Error("settings unreadable"))
+    const args = createArgs()
+
+    renderHook(() => useSettingsBootstrap(args))
+
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Failed to load start on login:",
+        expect.any(Error)
+      )
+      expect(args.startBatch).toHaveBeenCalled()
+    })
+    expect(isAutostartEnabledMock).not.toHaveBeenCalled()
+    expect(enableAutostartMock).not.toHaveBeenCalled()
+    expect(disableAutostartMock).not.toHaveBeenCalled()
+    expect(args.setStartOnLogin).toHaveBeenCalledWith(false)
+    errorSpy.mockRestore()
+  })
+
+  it("serializes overlapping applyStartOnLogin calls", async () => {
+    const enableGate = Promise.withResolvers<void>()
+    let registered = false
+    loadStartOnLoginMock.mockResolvedValueOnce(false)
+    isAutostartEnabledMock.mockImplementation(async () => registered)
+    enableAutostartMock.mockImplementation(async () => {
+      await enableGate.promise
+      registered = true
+    })
+    disableAutostartMock.mockImplementation(async () => {
+      registered = false
+    })
+
+    const args = createArgs()
+    const { result } = renderHook(() => useSettingsBootstrap(args))
+    await waitFor(() => expect(args.startBatch).toHaveBeenCalled())
+    isAutostartEnabledMock.mockClear()
+    enableAutostartMock.mockClear()
+    disableAutostartMock.mockClear()
+
+    const first = result.current.applyStartOnLogin(true)
+    const second = result.current.applyStartOnLogin(false)
+
+    await waitFor(() => expect(enableAutostartMock).toHaveBeenCalledTimes(1))
+    expect(disableAutostartMock).not.toHaveBeenCalled()
+
+    enableGate.resolve()
+    await Promise.all([first, second])
+
+    expect(disableAutostartMock).toHaveBeenCalledTimes(1)
+    expect(registered).toBe(false)
+    // Second operation only started after the first finished.
+    const enableOrder = enableAutostartMock.mock.invocationCallOrder[0]
+    const disableOrder = disableAutostartMock.mock.invocationCallOrder[0]
+    expect(disableOrder).toBeGreaterThan(enableOrder)
   })
 })

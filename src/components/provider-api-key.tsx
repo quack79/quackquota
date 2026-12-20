@@ -1,15 +1,23 @@
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { Button } from "@/components/ui/button"
 
 interface ProviderApiKeyProps {
   providerId: string
   disabled?: boolean
+  focusRequest?: number
   onChanged?: () => void
 }
 
-export function ProviderApiKey({ providerId, disabled = false, onChanged }: ProviderApiKeyProps) {
+export function ProviderApiKey({
+  providerId,
+  disabled = false,
+  focusRequest = 0,
+  onChanged,
+}: ProviderApiKeyProps) {
   const inputId = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const handledFocusRequest = useRef(0)
   const [apiKey, setApiKey] = useState("")
   const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(true)
@@ -24,6 +32,13 @@ export function ProviderApiKey({ providerId, disabled = false, onChanged }: Prov
       .finally(() => { if (!cancelled) setBusy(false) })
     return () => { cancelled = true }
   }, [providerId])
+
+  useEffect(() => {
+    if (focusRequest <= 0 || focusRequest === handledFocusRequest.current) return
+    if (busy || disabled) return
+    handledFocusRequest.current = focusRequest
+    inputRef.current?.focus()
+  }, [busy, disabled, focusRequest])
 
   async function updateKey(remove: boolean) {
     setBusy(true)
@@ -58,6 +73,7 @@ export function ProviderApiKey({ providerId, disabled = false, onChanged }: Prov
           : "Use an API key with account:read access to see your available wallet balance."}
       </p>
       <input
+        ref={inputRef}
         id={inputId}
         type="password"
         value={apiKey}

@@ -6,6 +6,7 @@ import {
   DEFAULT_MENUBAR_ICON_STYLE,
   DEFAULT_MENUBAR_METRIC,
   DEFAULT_RESET_TIMER_DISPLAY_MODE,
+  DEFAULT_ROW_DENSITY,
   DEFAULT_START_ON_LOGIN,
   DEFAULT_THEME_MODE,
   DEFAULT_TIME_FORMAT_MODE,
@@ -16,6 +17,7 @@ import {
   type MenubarIconStyle,
   type MenubarMetric,
   type ResetTimerDisplayMode,
+  type RowDensity,
   type ThemeMode,
   type TimeFormatMode,
 } from "@/lib/settings"
@@ -28,6 +30,7 @@ type AppPreferencesStore = {
   autoUpdateInterval: AutoUpdateIntervalMinutes
   themeMode: ThemeMode
   displayMode: DisplayMode
+  rowDensity: RowDensity
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode: TimeFormatMode
   globalShortcut: GlobalShortcut
@@ -37,6 +40,7 @@ type AppPreferencesStore = {
   setAutoUpdateInterval: (value: AutoUpdateIntervalMinutes) => void
   setThemeMode: (value: ThemeMode) => void
   setDisplayMode: (value: DisplayMode) => void
+  setRowDensity: (value: RowDensity) => void
   setResetTimerDisplayMode: (value: ResetTimerDisplayMode) => void
   setTimeFormatMode: (value: TimeFormatMode) => void
   setGlobalShortcut: (value: GlobalShortcut) => void
@@ -52,6 +56,7 @@ const initialState = {
   autoUpdateInterval: DEFAULT_AUTO_UPDATE_INTERVAL,
   themeMode: DEFAULT_THEME_MODE,
   displayMode: DEFAULT_DISPLAY_MODE,
+  rowDensity: DEFAULT_ROW_DENSITY,
   resetTimerDisplayMode: DEFAULT_RESET_TIMER_DISPLAY_MODE,
   timeFormatMode: DEFAULT_TIME_FORMAT_MODE,
   globalShortcut: DEFAULT_GLOBAL_SHORTCUT,
@@ -67,6 +72,7 @@ export const useAppPreferencesStore = create<AppPreferencesStore>((set) => ({
   setAutoUpdateInterval: (value) => set({ autoUpdateInterval: value }),
   setThemeMode: (value) => set({ themeMode: value }),
   setDisplayMode: (value) => set({ displayMode: value }),
+  setRowDensity: (value) => set({ rowDensity: value }),
   setResetTimerDisplayMode: (value) => set({ resetTimerDisplayMode: value }),
   setTimeFormatMode: (value) => set({ timeFormatMode: value }),
   setGlobalShortcut: (value) => set({ globalShortcut: value }),

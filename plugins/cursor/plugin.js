@@ -1,14 +1,22 @@
 (function () {
   // Cursor stores its VS Code-style state DB per-OS. The host expands "~".
-  function stateDbPath(ctx) {
+  function stateDbPaths(ctx) {
     var platform = ctx.app && ctx.app.platform
     if (platform === "windows") {
-      return "~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"
+      return ["~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"]
     }
     if (platform === "linux") {
-      return "~/.config/Cursor/User/globalStorage/state.vscdb"
+      return ["~/.config/Cursor/User/globalStorage/state.vscdb"]
     }
-    return "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+    if (platform === "macos") {
+      return ["~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"]
+    }
+    // unknown: probe all known platforms
+    return [
+      "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+      "~/AppData/Roaming/Cursor/User/globalStorage/state.vscdb",
+      "~/.config/Cursor/User/globalStorage/state.vscdb",
+    ]
   }
   const KEYCHAIN_ACCESS_TOKEN_SERVICE = "cursor-access-token"
   const KEYCHAIN_REFRESH_TOKEN_SERVICE = "cursor-refresh-token"
@@ -23,27 +31,44 @@
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
   const LOGIN_HINT = "Sign in via Cursor app or run `agent login`."
 
-  function readStateValue(ctx, key) {
-    const STATE_DB = stateDbPath(ctx)
-    try {
-      const sql =
-        "SELECT value FROM ItemTable WHERE key = '" + key + "' LIMIT 1;"
-      const json = ctx.host.sqlite.query(STATE_DB, sql)
-      const rows = ctx.util.tryParseJson(json)
-      if (!Array.isArray(rows)) {
-        throw new Error("sqlite returned invalid json")
-      }
-      if (rows.length > 0 && rows[0].value) {
-        return rows[0].value
-      }
-    } catch (e) {
-      ctx.host.log.warn("sqlite read failed for " + key + ": " + String(e))
-    }
-    return null
+  function hasUsableAuthValues(values) {
+    const accessToken = values["cursorAuth/accessToken"]
+    const refreshToken = values["cursorAuth/refreshToken"]
+    return (typeof accessToken === "string" && accessToken.trim() !== "") ||
+      (typeof refreshToken === "string" && refreshToken.trim() !== "")
   }
 
-  function writeStateValue(ctx, key, value) {
-    const STATE_DB = stateDbPath(ctx)
+  function readStateValues(ctx, keys) {
+    const dbs = stateDbPaths(ctx)
+    let fallback = null
+    for (let d = 0; d < dbs.length; d += 1) {
+      const values = {}
+      let found = false
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]
+        let value = null
+        try {
+          const rows = ctx.util.tryParseJson(ctx.host.sqlite.query(dbs[d], "SELECT value FROM ItemTable WHERE key = '" + key + "' LIMIT 1;"))
+          if (Array.isArray(rows) && rows.length > 0 && rows[0].value) value = rows[0].value
+          else if (!Array.isArray(rows)) throw new Error("sqlite returned invalid json")
+        } catch (e) {
+          ctx.host.log.warn("sqlite read failed for " + key + ": " + String(e))
+        }
+        values[key] = value
+        if (value) found = true
+      }
+      if (hasUsableAuthValues(values)) return { dbPath: dbs[d], values: values }
+      if (found && !fallback) fallback = { dbPath: dbs[d], values: values }
+    }
+    return fallback || { dbPath: dbs[0], values: {} }
+  }
+
+  function writeStateValue(ctx, key, value, stateDbPath) {
+    if (!stateDbPath) {
+      ctx.host.log.warn("sqlite write skipped: no selected state db path for " + key)
+      return false
+    }
+    const STATE_DB = stateDbPath
     try {
       // Escape single quotes in value for SQL
       const escaped = String(value).replace(/'/g, "''")
@@ -91,9 +116,14 @@
   }
 
   function loadAuthState(ctx) {
-    const sqliteAccessToken = readStateValue(ctx, "cursorAuth/accessToken")
-    const sqliteRefreshToken = readStateValue(ctx, "cursorAuth/refreshToken")
-    const sqliteMembershipTypeRaw = readStateValue(ctx, "cursorAuth/stripeMembershipType")
+    const stateValues = readStateValues(ctx, [
+      "cursorAuth/accessToken",
+      "cursorAuth/refreshToken",
+      "cursorAuth/stripeMembershipType",
+    ])
+    const sqliteAccessToken = stateValues.values["cursorAuth/accessToken"]
+    const sqliteRefreshToken = stateValues.values["cursorAuth/refreshToken"]
+    const sqliteMembershipTypeRaw = stateValues.values["cursorAuth/stripeMembershipType"]
     const sqliteMembershipType = typeof sqliteMembershipTypeRaw === "string"
       ? sqliteMembershipTypeRaw.trim().toLowerCase()
       : null
@@ -120,6 +150,7 @@
         accessToken: sqliteAccessToken,
         refreshToken: sqliteRefreshToken,
         source: "sqlite",
+        stateDbPath: stateValues.dbPath,
       }
     }
 
@@ -146,11 +177,11 @@
     return subject || null
   }
 
-  function persistAccessToken(ctx, source, accessToken) {
+  function persistAccessToken(ctx, source, accessToken, stateDbPath) {
     if (source === "keychain") {
       return writeKeychainValue(ctx, KEYCHAIN_ACCESS_TOKEN_SERVICE, accessToken)
     }
-    return writeStateValue(ctx, "cursorAuth/accessToken", accessToken)
+    return writeStateValue(ctx, "cursorAuth/accessToken", accessToken, stateDbPath)
   }
 
   function getTokenExpiration(ctx, token) {
@@ -169,7 +200,7 @@
     })
   }
 
-  function refreshToken(ctx, refreshTokenValue, source) {
+  function refreshToken(ctx, refreshTokenValue, source, stateDbPath) {
     if (!refreshTokenValue) {
       ctx.host.log.warn("refresh skipped: no refresh token")
       return null
@@ -224,7 +255,7 @@
       }
 
       // Persist updated access token to source where auth was loaded from.
-      persistAccessToken(ctx, source, newAccessToken)
+      persistAccessToken(ctx, source, newAccessToken, stateDbPath)
       ctx.host.log.info("refresh succeeded, token persisted")
 
       // Note: Cursor refresh returns access_token which is used as both
@@ -390,6 +421,7 @@
     let accessToken = authState.accessToken
     const refreshTokenValue = authState.refreshToken
     const authSource = authState.source
+    const stateDbPath = authState.stateDbPath
 
     if (!accessToken && !refreshTokenValue) {
       ctx.host.log.error("probe failed: no access or refresh token in sqlite/keychain")
@@ -405,7 +437,7 @@
       ctx.host.log.info("token needs refresh (expired or expiring soon)")
       let refreshed = null
       try {
-        refreshed = refreshToken(ctx, refreshTokenValue, authSource)
+        refreshed = refreshToken(ctx, refreshTokenValue, authSource, stateDbPath)
       } catch (e) {
         // If refresh fails but we have an access token, try it anyway
         ctx.host.log.warn("refresh failed but have access token, will try: " + String(e))
@@ -437,7 +469,7 @@
         refresh: () => {
           ctx.host.log.info("usage returned 401, attempting refresh")
           didRefresh = true
-          const refreshed = refreshToken(ctx, refreshTokenValue, authSource)
+          const refreshed = refreshToken(ctx, refreshTokenValue, authSource, stateDbPath)
           if (refreshed) accessToken = refreshed
           return refreshed
         },

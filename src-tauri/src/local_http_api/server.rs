@@ -243,6 +243,9 @@ mod tests {
             plan: Some("Pro".to_string()),
             lines: vec![],
             fetched_at: "2026-03-26T08:15:30Z".to_string(),
+            account_id: None,
+            account_label: None,
+            account_identity: None,
         }
     }
 
@@ -312,6 +315,32 @@ mod tests {
         let resp = route("GET", "/v1/usage/claude");
         assert!(resp.starts_with("HTTP/1.1 200"));
         assert!(resp.contains("fetchedAt"));
+        assert!(!resp.contains("accountId"));
+    }
+
+    #[test]
+    #[serial]
+    fn route_provider_serves_default_snapshot_when_extra_accounts_exist() {
+        {
+            let mut state = cache_state().lock().unwrap();
+            state.known_plugin_ids = vec!["claude".to_string()];
+            state.snapshots.clear();
+            state
+                .snapshots
+                .insert("claude".to_string(), make_snapshot("claude", "Claude"));
+            let mut extra = make_snapshot("claude", "Claude");
+            extra.account_id = Some("claude:abcd1234".to_string());
+            extra.account_label = Some("Work".to_string());
+            state
+                .snapshots
+                .insert("claude:abcd1234".to_string(), extra);
+        }
+
+        let resp = route("GET", "/v1/usage/claude");
+        assert!(resp.starts_with("HTTP/1.1 200"));
+        assert!(resp.contains("\"providerId\":\"claude\""));
+        assert!(!resp.contains("accountId"));
+        cache_state().lock().unwrap().snapshots.clear();
     }
 
     #[test]

@@ -1173,4 +1173,36 @@ describe("factory plugin", () => {
     expect(standardLine.periodDurationMs).toBeUndefined()
     expect(result.plan).toBeNull()
   })
+
+  it("loads macOS credentials from ~/.factory and the Factory keychain", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "Factory Token") {
+        return JSON.stringify({
+          access_token: makeJwt(futureExp),
+          refresh_token: "refresh",
+        })
+      }
+      return null
+    })
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      headers: {},
+      bodyText: JSON.stringify({
+        usage: {
+          startDate: 1770623326000,
+          endDate: 1772956800000,
+          standard: { orgTotalTokensUsed: 1, totalAllowance: 20000000 },
+          premium: { orgTotalTokensUsed: 0, totalAllowance: 0 },
+        },
+      }),
+    })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.lines.find((line) => line.label === "Standard")).toBeTruthy()
+    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("Factory Token")
+    expect(ctx.host.fs.exists("~/.factory/auth.json")).toBe(false)
+  })
 })

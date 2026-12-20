@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
+import { SettingRow } from "@/components/settings/setting-row"
+import { isMac, isWindows } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 import type { GlobalShortcut } from "@/lib/settings"
 
 // The primary modifier and Alt are named differently per platform: on Windows
 // CommandOrControl is Ctrl (not Cmd) and Alt is "Alt" (not the macOS "Opt").
-const isWindows =
-  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
-const PRIMARY_MOD = isWindows ? "Ctrl" : "Cmd"
-const ALT_MOD = isWindows ? "Alt" : "Opt"
+const PRIMARY_MOD = isMac ? "Cmd" : "Ctrl"
+const ALT_MOD = isMac ? "Opt" : "Alt"
 
 // Convert internal shortcut format to display format, e.g.
 // "CommandOrControl+Shift+U" -> "Ctrl + Shift + U" on Windows, "Cmd + Shift + U" on macOS.
@@ -248,61 +248,62 @@ export function GlobalShortcutSection({
 
   const hasShortcut = globalShortcut !== null
 
+  const hint = isMac
+    ? "Show panel from anywhere. Press Escape while recording to clear."
+    : isWindows
+      ? "System-wide hotkey on Windows. Press Escape while recording to clear."
+      : "System-wide hotkey. Press Escape while recording to clear."
+
   return (
-    <section>
-      <h3 className="text-lg font-semibold mb-0">Global Shortcut</h3>
-      <p className="text-sm text-muted-foreground mb-2">
-        Show panel from anywhere
-      </p>
-      <div className="space-y-2">
-        {isRecording ? (
-          <div
-            ref={recordingRef}
-            tabIndex={0}
-            role="textbox"
-            aria-label="Press keys to record shortcut"
-            onKeyDown={handleKeyDown}
-            onKeyUp={handleKeyUp}
-            onBlur={handleBlur}
-            className={cn(
-              "w-full h-8 px-3 text-sm rounded-md border-2 border-primary bg-muted/50",
-              "flex items-center outline-none",
-              !pendingDisplay && "text-muted-foreground"
-            )}
-          >
+    <SettingRow label="Panel shortcut" hint={hint}>
+      {isRecording ? (
+        <div
+          ref={recordingRef}
+          tabIndex={0}
+          role="textbox"
+          aria-label="Press keys to record shortcut"
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onBlur={handleBlur}
+          className={cn(
+            "flex min-h-8 w-40 items-center rounded-[6px] border border-qq-line px-2 text-[12px]",
+            "bg-qq-surface outline-none",
+            !pendingDisplay && "text-qq-muted"
+          )}
+        >
+          {getDisplayValue()}
+        </div>
+      ) : (
+        <div
+          className={cn(
+            "flex min-h-8 w-40 cursor-pointer items-center rounded-[6px] border border-qq-line px-2 text-[12px]",
+            "bg-qq-surface text-qq-ink transition-colors hover:bg-qq-lift",
+            !hasShortcut && "text-qq-muted"
+          )}
+          onClick={startRecording}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") startRecording()
+          }}
+          role="button"
+          tabIndex={0}
+        >
+          <span className={cn(!hasShortcut && "text-qq-muted")}>
             {getDisplayValue()}
-          </div>
-        ) : (
-          <div
-            className={cn(
-              "w-full h-8 px-3 text-sm rounded-md border bg-muted/50",
-              "flex items-center text-left hover:bg-muted transition-colors cursor-pointer",
-              !hasShortcut && "text-muted-foreground"
-            )}
-            onClick={startRecording}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") startRecording() }}
-            role="button"
-            tabIndex={0}
-          >
-            <span>{getDisplayValue()}</span>
-            {hasShortcut ? (
-              <button
-                type="button"
-                onClick={handleClear}
-                className="ml-auto p-0.5 rounded hover:bg-background/50 text-muted-foreground hover:text-foreground transition-colors"
-                aria-label="Clear shortcut"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <span className="ml-auto text-xs text-muted-foreground">Click to set</span>
-            )}
-          </div>
-        )}
-      </div>
-      <p className="mt-2 text-xs text-muted-foreground">
-        Press Escape while recording to clear.
-      </p>
-    </section>
+          </span>
+          {hasShortcut ? (
+            <button
+              type="button"
+              onClick={handleClear}
+              className="ml-auto rounded p-0.5 text-qq-muted transition-colors hover:bg-qq-lift hover:text-qq-ink"
+              aria-label="Clear shortcut"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : (
+            <span className="ml-auto text-[11px] text-qq-muted">Click to set</span>
+          )}
+        </div>
+      )}
+    </SettingRow>
   )
 }

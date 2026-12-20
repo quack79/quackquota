@@ -4,7 +4,7 @@ use aes_gcm::{
     aes::Aes256,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use rquickjs::{function::Rest, Ctx, Exception, Function, Object};
+use rquickjs::{Ctx, Exception, Function, Object, function::Rest};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -406,9 +406,7 @@ fn redact_body(body: &str) -> String {
         })
         .to_string();
 
-    if let Ok(devin_session_re) =
-        regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
-    {
+    if let Ok(devin_session_re) = regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#) {
         result = devin_session_re
             .replace_all(&result, |caps: &regex_lite::Captures| {
                 redact_value(&caps[0])
@@ -495,9 +493,7 @@ pub(crate) fn redact_log_message(msg: &str) -> String {
             })
             .to_string();
     }
-    if let Ok(devin_session_re) =
-        regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
-    {
+    if let Ok(devin_session_re) = regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#) {
         result = devin_session_re
             .replace_all(&result, |caps: &regex_lite::Captures| {
                 redact_value(&caps[0])
@@ -616,12 +612,14 @@ pub(crate) fn inject_host_api<'js>(
     plugin_id: &str,
     app_data_dir: &PathBuf,
     app_version: &str,
+    accounts_enabled: bool,
 ) -> rquickjs::Result<()> {
     inject_host_api_with_deadline(
         ctx,
         plugin_id,
         app_data_dir,
         app_version,
+        accounts_enabled,
         ProbeDeadline::none(),
     )
 }
@@ -631,6 +629,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     plugin_id: &str,
     app_data_dir: &PathBuf,
     app_version: &str,
+    accounts_enabled: bool,
     deadline: ProbeDeadline,
 ) -> rquickjs::Result<()> {
     let globals = ctx.globals();
@@ -664,6 +663,9 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_http(ctx, &host, plugin_id, deadline)?;
     inject_keychain(ctx, &host, plugin_id)?;
     inject_provider_credentials(ctx, &host, plugin_id)?;
+    if accounts_enabled {
+        inject_accounts(ctx, &host, plugin_id, app_data_dir)?;
+    }
     inject_sqlite(ctx, &host)?;
     inject_ls(ctx, &host, plugin_id)?;
     inject_ccusage(ctx, &host, plugin_id, deadline)?;
@@ -692,6 +694,120 @@ fn inject_provider_credentials<'js>(
         )?,
     )?;
     host.set("credentials", credentials)?;
+    Ok(())
+}
+
+fn inject_accounts<'js>(
+    ctx: &Ctx<'js>,
+    host: &Object<'js>,
+    plugin_id: &str,
+    app_data_dir: &PathBuf,
+) -> rquickjs::Result<()> {
+    let accounts = Object::new(ctx.clone())?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "readSecret",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, account_id: String| -> rquickjs::Result<Option<String>> {
+                crate::accounts::read_vault_secret(
+                    &pid,
+                    &account_id,
+                    &data_dir,
+                    &crate::accounts::KeyringSecretStore,
+                )
+                .map_err(|message| Exception::throw_message(&ctx_inner, &message))
+            },
+        )?,
+    )?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "writeSecret",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, account_id: String, text: String| -> rquickjs::Result<()> {
+                crate::accounts::write_vault_secret(
+                    &pid,
+                    &account_id,
+                    &text,
+                    &data_dir,
+                    &crate::accounts::KeyringSecretStore,
+                )
+                .map_err(|message| Exception::throw_message(&ctx_inner, &message))
+            },
+        )?,
+    )?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "getCachedIdentity",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'js>, key: String| -> rquickjs::Result<rquickjs::Value<'js>> {
+                let cached = crate::accounts::get_cached_identity(&pid, &key, &data_dir)
+                    .map_err(|message| Exception::throw_message(&ctx_inner, &message))?;
+                match cached {
+                    Some(identity) => {
+                        let obj = Object::new(ctx_inner.clone())?;
+                        obj.set("key", identity.key)?;
+                        if let Some(email) = identity.email {
+                            obj.set("email", email)?;
+                        }
+                        if let Some(organization) = identity.organization {
+                            obj.set("organization", organization)?;
+                        }
+                        Ok(obj.into_value())
+                    }
+                    None => Ok(rquickjs::Value::new_null(ctx_inner)),
+                }
+            },
+        )?,
+    )?;
+
+    let pid = plugin_id.to_string();
+    let data_dir = app_data_dir.clone();
+    accounts.set(
+        "cacheIdentity",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'js>,
+                  key: String,
+                  identity: Object<'js>|
+                  -> rquickjs::Result<()> {
+                let identity_key: String = identity.get("key").map_err(|_| {
+                    Exception::throw_message(&ctx_inner, "Identity key is required.")
+                })?;
+                let email = identity
+                    .get::<_, String>("email")
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                let organization = identity
+                    .get::<_, String>("organization")
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                crate::accounts::cache_identity(
+                    &pid,
+                    &key,
+                    crate::accounts::AccountIdentity {
+                        key: identity_key,
+                        email,
+                        organization,
+                    },
+                    &data_dir,
+                )
+                .map_err(|message| Exception::throw_message(&ctx_inner, &message))
+            },
+        )?,
+    )?;
+
+    host.set("accounts", accounts)?;
     Ok(())
 }
 
@@ -1534,9 +1650,10 @@ fn ls_discover_windows<'js>(
             }
         };
 
-        let extension_port = opts.port_flag.as_ref().and_then(|flag| {
-            ls_extract_flag(&command, flag).and_then(|v| v.parse::<i32>().ok())
-        });
+        let extension_port = opts
+            .port_flag
+            .as_ref()
+            .and_then(|flag| ls_extract_flag(&command, flag).and_then(|v| v.parse::<i32>().ok()));
 
         let mut extra = std::collections::HashMap::new();
         if let Some(ref flags) = opts.extra_flags {
@@ -1602,164 +1719,170 @@ fn inject_ls<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquick
 
                 #[cfg(target_os = "macos")]
                 {
-                let ps_output = match std::process::Command::new("/bin/ps")
-                    .args(["-ax", "-o", "pid=,command="])
-                    .output()
-                {
-                    Ok(o) => o,
-                    Err(e) => {
-                        log::warn!("[plugin:{}] ps failed: {}", pid, e);
+                    let ps_output = match std::process::Command::new("/bin/ps")
+                        .args(["-ax", "-o", "pid=,command="])
+                        .output()
+                    {
+                        Ok(o) => o,
+                        Err(e) => {
+                            log::warn!("[plugin:{}] ps failed: {}", pid, e);
+                            return Ok("null".to_string());
+                        }
+                    };
+
+                    if !ps_output.status.success() {
+                        log::warn!("[plugin:{}] ps returned non-zero", pid);
                         return Ok("null".to_string());
                     }
-                };
 
-                if !ps_output.status.success() {
-                    log::warn!("[plugin:{}] ps returned non-zero", pid);
-                    return Ok("null".to_string());
-                }
+                    let ps_stdout = String::from_utf8_lossy(&ps_output.stdout);
+                    let process_name_lower = opts.process_name.to_lowercase();
+                    let markers_lower: Vec<String> = opts
+                        .markers
+                        .iter()
+                        .map(|m| m.trim().to_lowercase())
+                        .filter(|m| !m.is_empty())
+                        .collect();
 
-                let ps_stdout = String::from_utf8_lossy(&ps_output.stdout);
-                let process_name_lower = opts.process_name.to_lowercase();
-                let markers_lower: Vec<String> = opts
-                    .markers
-                    .iter()
-                    .map(|m| m.trim().to_lowercase())
-                    .filter(|m| !m.is_empty())
-                    .collect();
+                    // Find the target process. Marker patterns are Codeium-derived.
+                    // Matching priority:
+                    //   1. Exact --ide_name / --app_data_dir flag value (prevents
+                    //      "windsurf" matching "windsurf-next")
+                    //   2. Path substring (/<marker>/) as fallback when no flags found
+                    let mut candidates: Vec<(u8, i32, String)> = Vec::new();
 
-                // Find the target process. Marker patterns are Codeium-derived.
-                // Matching priority:
-                //   1. Exact --ide_name / --app_data_dir flag value (prevents
-                //      "windsurf" matching "windsurf-next")
-                //   2. Path substring (/<marker>/) as fallback when no flags found
-                let mut candidates: Vec<(u8, i32, String)> = Vec::new();
-
-                for line in ps_stdout.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-
-                    let mut parts = trimmed.splitn(2, char::is_whitespace);
-                    let pid_str = match parts.next() {
-                        Some(s) => s.trim(),
-                        None => continue,
-                    };
-                    let command = match parts.next() {
-                        Some(s) => s.trim(),
-                        None => continue,
-                    };
-
-                    if !ls_command_matches_process(command, &process_name_lower) {
-                        continue;
-                    }
-
-                    let Some(marker_rank) = ls_marker_rank(command, &markers_lower) else {
-                        continue;
-                    };
-
-                    if let Ok(p) = pid_str.parse::<i32>() {
-                        candidates.push((marker_rank, p, command.to_string()));
-                    }
-                }
-
-                if candidates.is_empty() {
-                    log::info!("[plugin:{}] LS process not found", pid);
-                    return Ok("null".to_string());
-                }
-
-                let lsof_path = ["/usr/sbin/lsof", "/usr/bin/lsof"]
-                    .iter()
-                    .find(|p| std::path::Path::new(p).exists())
-                    .copied();
-
-                candidates.sort_by_key(|(marker_rank, _, _)| *marker_rank);
-                for (_, process_pid, command) in candidates {
-                    let csrf = if opts.csrf_flag.trim().is_empty() {
-                        String::new()
-                    } else {
-                        match ls_extract_flag(&command, &opts.csrf_flag) {
-                            Some(c) => c,
-                            None => {
-                                log::warn!("[plugin:{}] CSRF token not found in process args", pid);
-                                continue;
-                            }
+                    for line in ps_stdout.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
                         }
-                    };
 
-                    let extension_port = opts.port_flag.as_ref().and_then(|flag| {
-                        ls_extract_flag(&command, flag).and_then(|v| v.parse::<i32>().ok())
-                    });
+                        let mut parts = trimmed.splitn(2, char::is_whitespace);
+                        let pid_str = match parts.next() {
+                            Some(s) => s.trim(),
+                            None => continue,
+                        };
+                        let command = match parts.next() {
+                            Some(s) => s.trim(),
+                            None => continue,
+                        };
 
-                    let mut extra = std::collections::HashMap::new();
-                    if let Some(ref flags) = opts.extra_flags {
-                        for flag in flags {
-                            if let Some(val) = ls_extract_flag(&command, flag) {
-                                let key = flag.trim_start_matches('-').to_string();
-                                extra.insert(key, val);
-                            }
+                        if !ls_command_matches_process(command, &process_name_lower) {
+                            continue;
+                        }
+
+                        let Some(marker_rank) = ls_marker_rank(command, &markers_lower) else {
+                            continue;
+                        };
+
+                        if let Ok(p) = pid_str.parse::<i32>() {
+                            candidates.push((marker_rank, p, command.to_string()));
                         }
                     }
 
-                    let ports = if let Some(lsof) = lsof_path {
-                        match std::process::Command::new(lsof)
-                            .args([
-                                "-nP",
-                                "-iTCP",
-                                "-sTCP:LISTEN",
-                                "-a",
-                                "-p",
-                                &process_pid.to_string(),
-                            ])
-                            .output()
-                        {
-                            Ok(o) if o.status.success() => {
-                                ls_parse_listening_ports(&String::from_utf8_lossy(&o.stdout))
+                    if candidates.is_empty() {
+                        log::info!("[plugin:{}] LS process not found", pid);
+                        return Ok("null".to_string());
+                    }
+
+                    let lsof_path = ["/usr/sbin/lsof", "/usr/bin/lsof"]
+                        .iter()
+                        .find(|p| std::path::Path::new(p).exists())
+                        .copied();
+
+                    candidates.sort_by_key(|(marker_rank, _, _)| *marker_rank);
+                    for (_, process_pid, command) in candidates {
+                        let csrf = if opts.csrf_flag.trim().is_empty() {
+                            String::new()
+                        } else {
+                            match ls_extract_flag(&command, &opts.csrf_flag) {
+                                Some(c) => c,
+                                None => {
+                                    log::warn!(
+                                        "[plugin:{}] CSRF token not found in process args",
+                                        pid
+                                    );
+                                    continue;
+                                }
                             }
-                            Ok(_) => {
-                                log::warn!("[plugin:{}] lsof returned non-zero", pid);
-                                Vec::new()
-                            }
-                            Err(e) => {
-                                log::warn!("[plugin:{}] lsof failed: {}", pid, e);
-                                Vec::new()
+                        };
+
+                        let extension_port = opts.port_flag.as_ref().and_then(|flag| {
+                            ls_extract_flag(&command, flag).and_then(|v| v.parse::<i32>().ok())
+                        });
+
+                        let mut extra = std::collections::HashMap::new();
+                        if let Some(ref flags) = opts.extra_flags {
+                            for flag in flags {
+                                if let Some(val) = ls_extract_flag(&command, flag) {
+                                    let key = flag.trim_start_matches('-').to_string();
+                                    extra.insert(key, val);
+                                }
                             }
                         }
-                    } else {
-                        log::warn!("[plugin:{}] lsof not found", pid);
-                        Vec::new()
-                    };
 
-                    if ports.is_empty() && extension_port.is_none() {
-                        log::warn!(
-                            "[plugin:{}] no listening ports found for pid {}",
+                        let ports = if let Some(lsof) = lsof_path {
+                            match std::process::Command::new(lsof)
+                                .args([
+                                    "-nP",
+                                    "-iTCP",
+                                    "-sTCP:LISTEN",
+                                    "-a",
+                                    "-p",
+                                    &process_pid.to_string(),
+                                ])
+                                .output()
+                            {
+                                Ok(o) if o.status.success() => {
+                                    ls_parse_listening_ports(&String::from_utf8_lossy(&o.stdout))
+                                }
+                                Ok(_) => {
+                                    log::warn!("[plugin:{}] lsof returned non-zero", pid);
+                                    Vec::new()
+                                }
+                                Err(e) => {
+                                    log::warn!("[plugin:{}] lsof failed: {}", pid, e);
+                                    Vec::new()
+                                }
+                            }
+                        } else {
+                            log::warn!("[plugin:{}] lsof not found", pid);
+                            Vec::new()
+                        };
+
+                        if ports.is_empty() && extension_port.is_none() {
+                            log::warn!(
+                                "[plugin:{}] no listening ports found for pid {}",
+                                pid,
+                                process_pid
+                            );
+                            continue;
+                        }
+
+                        log::info!(
+                            "[plugin:{}] LS found: pid={}, ports={:?}, csrf=[REDACTED]",
                             pid,
-                            process_pid
+                            process_pid,
+                            ports
                         );
-                        continue;
+
+                        let result = LsDiscoverResult {
+                            pid: process_pid,
+                            csrf,
+                            ports,
+                            extra,
+                            extension_port,
+                        };
+
+                        return serde_json::to_string(&result).map_err(|e| {
+                            Exception::throw_message(
+                                &ctx_inner,
+                                &format!("serialize failed: {}", e),
+                            )
+                        });
                     }
 
-                    log::info!(
-                        "[plugin:{}] LS found: pid={}, ports={:?}, csrf=[REDACTED]",
-                        pid,
-                        process_pid,
-                        ports
-                    );
-
-                    let result = LsDiscoverResult {
-                        pid: process_pid,
-                        csrf,
-                        ports,
-                        extra,
-                        extension_port,
-                    };
-
-                    return serde_json::to_string(&result).map_err(|e| {
-                        Exception::throw_message(&ctx_inner, &format!("serialize failed: {}", e))
-                    });
-                }
-
-                Ok("null".to_string())
+                    Ok("null".to_string())
                 }
 
                 #[cfg(windows)]
@@ -3094,7 +3217,11 @@ fn sqlite_file_uri(path: &str, immutable: bool) -> String {
         .replace('?', "%3F")
         .replace('#', "%23")
         .replace(' ', "%20");
-    let prefix = if p.starts_with('/') { "file://" } else { "file:///" };
+    let prefix = if p.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    };
     let query = if immutable { "?immutable=1" } else { "" };
     format!("{}{}{}", prefix, p, query)
 }
@@ -3407,7 +3534,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             let globals = ctx.globals();
             let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
             let host: Object = probe_ctx.get("host").expect("host");
@@ -3424,7 +3551,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             let js_expr = format!(
                 r#"__openusage_ctx.host.crypto.decryptAes256Gcm("{}", "{}")"#,
                 envelope, key_b64
@@ -3440,7 +3567,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             // Vector: `printf '%s' 'hello' | shasum -a 256`
             let result: String = ctx
                 .eval(r#"__openusage_ctx.host.crypto.sha256Hex("hello")"#)
@@ -3481,7 +3608,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             let globals = ctx.globals();
             let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
             let host: Object = probe_ctx.get("host").expect("host");
@@ -3507,7 +3634,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
 
             let message: String = ctx
                 .eval(
@@ -3610,7 +3737,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             let globals = ctx.globals();
             let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
             let host: Object = probe_ctx.get("host").expect("host");
@@ -3678,7 +3805,7 @@ mod tests {
         let ctx = Context::full(&rt).expect("context");
         ctx.with(|ctx| {
             let app_data = std::env::temp_dir();
-            inject_host_api(&ctx, "test", &app_data, "0.0.0").expect("inject host api");
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
             let globals = ctx.globals();
             let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
             let host: Object = probe_ctx.get("host").expect("host");
@@ -4996,6 +5123,211 @@ wait
             "descendant process should be killed with ccusage process group"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_accounts_api_validates_before_touching_keyring() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "quackquota-host-accounts-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(
+            dir.join("accounts.json"),
+            r#"{
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "claude:fold0001",
+                        "providerId": "claude",
+                        "kind": "folder",
+                        "configDir": "~/.claude",
+                        "enabled": true
+                    },
+                    {
+                        "id": "claude:vault001",
+                        "providerId": "claude",
+                        "kind": "vault",
+                        "enabled": true
+                    }
+                ],
+                "defaultIdentities": {}
+            }"#,
+        )
+        .expect("write accounts file");
+
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            inject_host_api(&ctx, "claude", &dir, "0.0.0", true).expect("inject host api");
+            let globals = ctx.globals();
+            let probe_ctx: Object = globals.get("__openusage_ctx").expect("probe ctx");
+            let host: Object = probe_ctx.get("host").expect("host");
+            let accounts: Object = host.get("accounts").expect("accounts");
+            let _read: Function = accounts.get("readSecret").expect("readSecret");
+            let _write: Function = accounts.get("writeSecret").expect("writeSecret");
+            let _get_cached: Function =
+                accounts.get("getCachedIdentity").expect("getCachedIdentity");
+            let _cache_identity: Function =
+                accounts.get("cacheIdentity").expect("cacheIdentity");
+
+            let eval_error = |js: &str| -> String {
+                ctx.eval::<String, _>(js.as_bytes()).expect("eval")
+            };
+            let unknown = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:missing"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(unknown, "no-error");
+            let non_vault = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:fold0001"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(non_vault, "no-error");
+            let non_vault_write = eval_error(
+                r#"(() => { try { __openusage_ctx.host.accounts.writeSecret("claude:fold0001", "x"); return "no-error"; } catch (e) { return String(e); } })()"#,
+            );
+            assert_ne!(non_vault_write, "no-error");
+        });
+
+        // A provider mismatch is rejected during metadata validation too, so the
+        // keyring is never consulted for another provider's vault account.
+        let ctx2 = Context::full(&rt).expect("context");
+        ctx2.with(|ctx| {
+            inject_host_api(&ctx, "codex", &dir, "0.0.0", true).expect("inject host api");
+            let wrong_provider: String = ctx
+                .eval(
+                    r#"(() => { try { __openusage_ctx.host.accounts.readSecret("claude:vault001"); return "no-error"; } catch (e) { return String(e); } })()"#,
+                )
+                .expect("eval");
+            assert_ne!(wrong_provider, "no-error");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_accounts_api_is_absent_for_non_accounts_plugins() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            let app_data = std::env::temp_dir();
+            inject_host_api(&ctx, "test", &app_data, "0.0.0", false).expect("inject host api");
+            let has_accounts: bool = ctx
+                .eval(r#"typeof __openusage_ctx.host.accounts !== "undefined""#)
+                .expect("eval");
+            assert!(
+                !has_accounts,
+                "non-accounts plugin must not get host.accounts"
+            );
+
+            let host: Object = ctx
+                .globals()
+                .get::<_, Object>("__openusage_ctx")
+                .expect("probe ctx")
+                .get("host")
+                .expect("host");
+            assert!(host.get::<_, Function>("accounts").is_err());
+        });
+
+        let ctx2 = Context::full(&rt).expect("context");
+        ctx2.with(|ctx| {
+            let app_data = std::env::temp_dir();
+            inject_host_api(&ctx, "claude", &app_data, "0.0.0", true).expect("inject host api");
+            let has_accounts: bool = ctx
+                .eval(r#"typeof __openusage_ctx.host.accounts === "object""#)
+                .expect("eval");
+            assert!(has_accounts);
+        });
+    }
+
+    #[test]
+    fn host_accounts_identity_cache_round_trips_and_is_provider_scoped() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "quackquota-host-identity-cache-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            inject_host_api(&ctx, "claude", &dir, "0.0.0", true).expect("inject host api");
+            let missing: String = ctx
+                .eval(r#"String(__openusage_ctx.host.accounts.getCachedIdentity("abc123"))"#)
+                .expect("missing lookup");
+            assert_eq!(missing, "null");
+
+            ctx.eval::<(), _>(
+                r#"__openusage_ctx.host.accounts.cacheIdentity("abc123", { key: "acct-key", email: "me@example.com", organization: "Acme" })"#,
+            )
+            .expect("cache identity");
+            let cached: String = ctx
+                .eval(r#"JSON.stringify(__openusage_ctx.host.accounts.getCachedIdentity("abc123"))"#)
+                .expect("cached lookup");
+            let cached: serde_json::Value = serde_json::from_str(&cached).expect("cached json");
+            assert_eq!(cached["key"], "acct-key");
+            assert_eq!(cached["email"], "me@example.com");
+            assert_eq!(cached["organization"], "Acme");
+
+            let empty_key_error: String = ctx
+                .eval(
+                    r#"(() => { try { __openusage_ctx.host.accounts.cacheIdentity("", { key: "k" }); return "no-error"; } catch (e) { return String(e); } })()"#,
+                )
+                .expect("eval");
+            assert_ne!(empty_key_error, "no-error");
+            let empty_identity_error: String = ctx
+                .eval(
+                    r#"(() => { try { __openusage_ctx.host.accounts.cacheIdentity("k2", { key: "  " }); return "no-error"; } catch (e) { return String(e); } })()"#,
+                )
+                .expect("eval");
+            assert_ne!(empty_identity_error, "no-error");
+            let long_key_error: String = ctx
+                .eval(
+                    format!(
+                        r#"(() => {{ try {{ __openusage_ctx.host.accounts.cacheIdentity("{}", {{ key: "k" }}); return "no-error"; }} catch (e) {{ return String(e); }} }})()"#,
+                        "x".repeat(129)
+                    )
+                    .as_bytes(),
+                )
+                .expect("eval");
+            assert_ne!(long_key_error, "no-error");
+        });
+
+        let ctx2 = Context::full(&rt).expect("context");
+        ctx2.with(|ctx| {
+            inject_host_api(&ctx, "codex", &dir, "0.0.0", true).expect("inject host api");
+            let other_provider_missing: String = ctx
+                .eval(r#"String(__openusage_ctx.host.accounts.getCachedIdentity("abc123"))"#)
+                .expect("other provider lookup");
+            assert_eq!(other_provider_missing, "null");
+            ctx.eval::<(), _>(
+                r#"__openusage_ctx.host.accounts.cacheIdentity("abc123", { key: "codex-key" })"#,
+            )
+            .expect("cache codex identity");
+        });
+
+        let ctx3 = Context::full(&rt).expect("context");
+        ctx3.with(|ctx| {
+            inject_host_api(&ctx, "claude", &dir, "0.0.0", true).expect("inject host api");
+            let claude_key: String = ctx
+                .eval(r#"__openusage_ctx.host.accounts.getCachedIdentity("abc123").key"#)
+                .expect("claude lookup");
+            assert_eq!(claude_key, "acct-key");
+        });
+        let raw = std::fs::read_to_string(dir.join("accounts.json")).expect("accounts json");
+        assert!(raw.contains("identityCache"));
+        assert!(raw.contains("claude:abc123"));
+        assert!(raw.contains("codex:abc123"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

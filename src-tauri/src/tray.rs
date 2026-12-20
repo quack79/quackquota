@@ -46,6 +46,24 @@ fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
 }
 
 pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
+    // macOS menu-bar icons are template images so the system can tint them for
+    // light/dark menu bars and highlights. Fall back to the regular icon when
+    // the template asset is not bundled (e.g. an older dev layout). Other
+    // platforms always use the full-color icon.
+    #[cfg(target_os = "macos")]
+    let tray_icon_path = {
+        let template = app_handle
+            .path()
+            .resolve("icons/tray-icon-template.png", BaseDirectory::Resource)?;
+        if template.exists() {
+            template
+        } else {
+            app_handle
+                .path()
+                .resolve("icons/tray-icon.png", BaseDirectory::Resource)?
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
     let tray_icon_path = app_handle
         .path()
         .resolve("icons/tray-icon.png", BaseDirectory::Resource)?;
@@ -153,11 +171,14 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    TrayIconBuilder::with_id("tray")
-        .icon(icon)
-        // Template (monochrome, auto-tinted) icons are a macOS menu-bar concept.
-        // On Windows/Linux the tray icon must be a normal full-color image.
-        .icon_as_template(cfg!(target_os = "macos"))
+    // Template (monochrome, auto-tinted) icons are a macOS menu-bar concept.
+    // On Windows/Linux the tray icon must be a normal full-color image.
+    // `icon_as_template` is the Tauri 2.12 builder API; `icon_templated` only
+    // exists in Tauri 2.13+, and the shared Cargo.lock stays on 2.12.
+    let builder = TrayIconBuilder::with_id("tray").icon(icon);
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_as_template(true);
+    builder
         .tooltip("QuackQuota")
         .menu(&menu)
         .show_menu_on_left_click(false)

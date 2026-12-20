@@ -27,6 +27,12 @@ pub struct CachedPluginSnapshot {
     pub plan: Option<String>,
     pub lines: Vec<MetricLine>,
     pub fetched_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_identity: Option<crate::accounts::AccountIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,17 +243,46 @@ pub fn cache_successful_output(output: &PluginOutput) {
         plan: output.plan.clone(),
         lines: output.lines.clone(),
         fetched_at,
+        account_id: output.account_id.clone(),
+        account_label: output.account_label.clone(),
+        account_identity: output.account_identity.clone(),
     };
+    let cache_key = output
+        .account_id
+        .clone()
+        .unwrap_or_else(|| output.provider_id.clone());
 
     let mut state = cache_state().lock().expect("cache state poisoned");
-    state.snapshots.insert(output.provider_id.clone(), snapshot);
+    state.snapshots.insert(cache_key, snapshot);
     state.dirty_generation = state.dirty_generation.wrapping_add(1);
     schedule_cache_flush_locked(&mut state);
 }
 
-pub(crate) fn invalidate_provider(provider_id: &str) {
+pub fn remove_account(account_id: &str) {
     let mut state = cache_state().lock().expect("cache state poisoned");
-    if state.snapshots.remove(provider_id).is_some() {
+    let before = state.snapshots.len();
+    state.snapshots.retain(|key, snapshot| {
+        key != account_id && snapshot.account_id.as_deref() != Some(account_id)
+    });
+    if state.snapshots.len() != before {
+        state.dirty_generation = state.dirty_generation.wrapping_add(1);
+        schedule_cache_flush_locked(&mut state);
+    }
+}
+
+pub(crate) fn invalidate_provider(provider_id: &str) {
+    let prefix = format!("{}:", provider_id);
+    let mut state = cache_state().lock().expect("cache state poisoned");
+    let before = state.snapshots.len();
+    state.snapshots.retain(|key, snapshot| {
+        key != provider_id
+            && snapshot.provider_id != provider_id
+            && !key.starts_with(&prefix)
+            && !snapshot.account_id.as_deref().is_some_and(|account_id| {
+                account_id == provider_id || account_id.starts_with(&prefix)
+            })
+    });
+    if state.snapshots.len() != before {
         state.dirty_generation = state.dirty_generation.wrapping_add(1);
         schedule_cache_flush_locked(&mut state);
     }
@@ -267,7 +302,14 @@ pub fn flush_cache() {
 pub fn cached_snapshots() -> Vec<CachedPluginSnapshot> {
     let state = cache_state().lock().expect("cache state poisoned");
     let mut snapshots: Vec<CachedPluginSnapshot> = state.snapshots.values().cloned().collect();
-    snapshots.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+    snapshots.sort_by(|a, b| {
+        a.provider_id.cmp(&b.provider_id).then_with(|| {
+            a.account_id
+                .as_deref()
+                .unwrap_or("")
+                .cmp(b.account_id.as_deref().unwrap_or(""))
+        })
+    });
     snapshots
 }
 
@@ -351,6 +393,7 @@ pub(super) fn enabled_snapshots_ordered(
 /// The enabled provider ids, ordered (settings order first, then remaining known
 /// ids), using the same enable rules as `enabled_snapshots_ordered`. Used by the
 /// Windows background-refresh loop to decide what to probe.
+#[cfg(target_os = "windows")]
 pub fn enabled_plugin_ids(app_data_dir: &Path, known_ids: &[String]) -> Vec<String> {
     let (settings_order, disabled, has_settings) = read_plugin_settings(app_data_dir);
     let default_enabled: HashSet<&str> = DEFAULT_ENABLED_PLUGINS.iter().copied().collect();
@@ -386,6 +429,9 @@ mod tests {
             plan: Some("Pro".to_string()),
             lines: vec![],
             fetched_at: "2026-03-26T08:15:30Z".to_string(),
+            account_id: None,
+            account_label: None,
+            account_identity: None,
         }
     }
 
@@ -402,6 +448,9 @@ mod tests {
                 amount_usd: None,
             }],
             icon_url: String::new(),
+            account_id: None,
+            account_label: None,
+            account_identity: None,
         }
     }
 
@@ -501,6 +550,130 @@ mod tests {
     }
 
     #[test]
+    fn legacy_cache_file_without_account_fields_loads() {
+        let dir = temp_dir("cache-legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CACHE_FILE_NAME),
+            r#"{
+                "version": 1,
+                "snapshots": {
+                    "claude": {
+                        "providerId": "claude",
+                        "displayName": "Claude",
+                        "plan": null,
+                        "lines": [],
+                        "fetchedAt": "2026-03-26T08:15:30Z"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_cache(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded["claude"].account_id, None);
+        assert_eq!(loaded["claude"].account_label, None);
+        assert_eq!(loaded["claude"].account_identity, None);
+
+        let json = serde_json::to_value(&loaded["claude"]).unwrap();
+        assert!(json.get("accountId").is_none());
+        assert!(json.get("accountLabel").is_none());
+        assert!(json.get("accountIdentity").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[serial]
+    fn extra_account_snapshots_use_account_key_and_do_not_clobber_default() {
+        let dir = temp_dir("cache-accounts");
+        std::fs::create_dir_all(&dir).unwrap();
+        init(&dir, vec!["claude".to_string()]);
+
+        cache_successful_output(&make_output("claude", "Claude"));
+        let mut extra = make_output("claude", "Claude");
+        extra.account_id = Some("claude:abcd1234".to_string());
+        extra.account_label = Some("Work".to_string());
+        extra.account_identity = Some(crate::accounts::AccountIdentity {
+            key: "acct".to_string(),
+            email: Some("work@example.com".to_string()),
+            organization: None,
+        });
+        cache_successful_output(&extra);
+        flush_cache();
+
+        let loaded = load_cache(&dir);
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.contains_key("claude"));
+        assert!(loaded.contains_key("claude:abcd1234"));
+        assert_eq!(loaded["claude"].account_id, None);
+        assert_eq!(loaded["claude"].provider_id, "claude");
+        assert_eq!(
+            loaded["claude:abcd1234"].account_id.as_deref(),
+            Some("claude:abcd1234")
+        );
+        assert_eq!(loaded["claude:abcd1234"].provider_id, "claude");
+        assert_eq!(
+            loaded["claude:abcd1234"].account_label.as_deref(),
+            Some("Work")
+        );
+        assert_eq!(
+            loaded["claude:abcd1234"]
+                .account_identity
+                .as_ref()
+                .map(|identity| identity.email.as_deref()),
+            Some(Some("work@example.com"))
+        );
+
+        let snapshots = cached_snapshots();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].account_id, None);
+        assert_eq!(snapshots[1].account_id.as_deref(), Some("claude:abcd1234"));
+
+        // Enabled collection view still resolves the default snapshot by provider id.
+        let collection = enabled_snapshots_ordered(&dir, &["claude".to_string()], &loaded);
+        assert_eq!(collection.len(), 1);
+        assert_eq!(collection[0].account_id, None);
+
+        invalidate_provider("claude");
+        flush_cache();
+        let loaded = load_cache(&dir);
+        assert!(loaded.is_empty());
+        assert!(cached_snapshots().is_empty());
+        wait_for_cache_writer_idle();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[serial]
+    fn remove_account_removes_only_that_account_snapshot() {
+        let dir = temp_dir("cache-remove-account");
+        std::fs::create_dir_all(&dir).unwrap();
+        init(&dir, vec!["claude".to_string()]);
+
+        cache_successful_output(&make_output("claude", "Claude"));
+        let mut extra = make_output("claude", "Claude");
+        extra.account_id = Some("claude:abcd1234".to_string());
+        extra.account_label = Some("Work".to_string());
+        cache_successful_output(&extra);
+        flush_cache();
+
+        remove_account("claude:abcd1234");
+        flush_cache();
+
+        let loaded = load_cache(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded.contains_key("claude"));
+        assert!(!loaded.contains_key("claude:abcd1234"));
+        assert!(
+            cached_snapshots()
+                .iter()
+                .all(|snapshot| snapshot.account_id.as_deref() != Some("claude:abcd1234"))
+        );
+        wait_for_cache_writer_idle();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn load_cache_returns_empty_on_missing_file() {
         let dir = temp_dir("no-cache");
         let loaded = load_cache(&dir);
@@ -530,7 +703,11 @@ mod tests {
         flush_cache();
         invalidate_provider("openrouter");
         flush_cache();
-        assert!(cached_snapshots().iter().all(|s| s.provider_id != "openrouter"));
+        assert!(
+            cached_snapshots()
+                .iter()
+                .all(|s| s.provider_id != "openrouter")
+        );
         let loaded = load_cache(&dir);
         assert!(!loaded.contains_key("openrouter"));
         assert!(loaded.contains_key("codex"));
@@ -653,6 +830,9 @@ mod tests {
                 color: None,
             }],
             fetched_at: "2026-03-26T08:00:00Z".to_string(),
+            account_id: None,
+            account_label: None,
+            account_identity: None,
         };
 
         let json = serde_json::to_string(&snap).unwrap();

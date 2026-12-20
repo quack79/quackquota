@@ -1,22 +1,22 @@
 import { create } from "zustand"
-import type { ActiveView } from "@/components/side-nav"
+import type { ActiveView, OverviewSort } from "@/lib/view-types"
 
 type AppUiStore = {
   activeView: ActiveView
-  showAbout: boolean
+  overviewSort: OverviewSort
   setActiveView: (view: ActiveView) => void
-  setShowAbout: (value: boolean) => void
+  setOverviewSort: (sort: OverviewSort) => void
   resetState: () => void
 }
 
 const initialState = {
   activeView: "home" as ActiveView,
-  showAbout: false,
+  overviewSort: "manual" as OverviewSort,
 }
 
 export const useAppUiStore = create<AppUiStore>((set) => ({
   ...initialState,
   setActiveView: (view) => set({ activeView: view }),
-  setShowAbout: (value) => set({ showAbout: value }),
+  setOverviewSort: (sort) => set({ overviewSort: sort }),
   resetState: () => set(initialState),
 }))

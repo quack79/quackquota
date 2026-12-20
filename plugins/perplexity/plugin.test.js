@@ -833,4 +833,27 @@ describe("perplexity plugin", () => {
     expect(rateLimitCall).toBeTruthy()
     expect(rateLimitCall.headers.Authorization).toBe("Bearer " + token)
   })
+
+  it("reads the macOS Perplexity cache path when platform is macos", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "macos"
+    const token = makeJwtLikeToken()
+    mockCacheSession(ctx, { dbPath: PRIMARY_CACHE_DB_PATH, requestHex: makeRequestHexWithBearer(token) })
+    mockRestApi(ctx, { balance: 4.99, usageAnalytics: [{ meter_event_summaries: [{ cost: 0.04 }] }] })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Pro")
+    expect(ctx.host.sqlite.query).toHaveBeenCalledWith(
+      PRIMARY_CACHE_DB_PATH,
+      expect.any(String)
+    )
+  })
+
+  it("stays macOS-only on windows", async () => {
+    const ctx = makeCtx()
+    ctx.app.platform = "windows"
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Only available on macOS")
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
 })

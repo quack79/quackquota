@@ -4,6 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --font-sans: var(--qq-font-sans);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -46,116 +47,296 @@
   --color-green-500: var(--green-500);
   --color-yellow-500: var(--yellow-500);
   --color-red-500: var(--red-500);
+  /* QuackQuota quota-list palette */
+  --color-qq-base: var(--qq-base);
+  --color-qq-surface: var(--qq-surface);
+  --color-qq-lift: var(--qq-lift);
+  --color-qq-line: var(--qq-line);
+  --color-qq-ink: var(--qq-ink);
+  --color-qq-muted: var(--qq-muted);
+  --color-qq-green: var(--qq-green);
+  --color-qq-warn: var(--qq-warn);
+  --color-qq-critical: var(--qq-critical);
+  --color-qq-empty: var(--qq-empty);
+  --color-qq-soon: var(--qq-soon);
+  --color-qq-focus: var(--qq-focus);
+  --color-qq-header: var(--qq-header);
+  --color-qq-header-ink: var(--qq-header-ink);
+  --color-qq-header-sub: var(--qq-header-sub);
 }
 
 :root {
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.13 0.028 261.692);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.13 0.028 261.692);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.13 0.028 261.692);
-  --primary: oklch(0.21 0.034 264.665);
-  --primary-foreground: oklch(0.985 0.002 247.839);
-  --secondary: oklch(0.967 0.003 264.542);
-  --secondary-foreground: oklch(0.21 0.034 264.665);
-  --muted: oklch(0.967 0.003 264.542);
-  --muted-foreground: oklch(0.551 0.027 264.364);
-  --accent: oklch(0.967 0.003 264.542);
-  --accent-foreground: oklch(0.21 0.034 264.665);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.928 0.006 264.531);
-  --input: oklch(0.928 0.006 264.531);
-  --ring: oklch(0.707 0.022 261.325);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0.002 247.839);
-  --sidebar-foreground: oklch(0.13 0.028 261.692);
-  --sidebar-primary: oklch(0.21 0.034 264.665);
-  --sidebar-primary-foreground: oklch(0.985 0.002 247.839);
-  --sidebar-accent: oklch(0.967 0.003 264.542);
-  --sidebar-accent-foreground: oklch(0.21 0.034 264.665);
-  --sidebar-border: oklch(0.928 0.006 264.531);
-  --sidebar-ring: oklch(0.707 0.022 261.325);
+  --qq-font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
 
-  /* Tailwind green/yellow/red-500 (light: stock defaults) */
-  --green-500: oklch(0.723 0.219 142.37);
-  --yellow-500: oklch(0.795 0.184 86.047);
-  --red-500: oklch(0.637 0.237 25.331);
+  /* QuackQuota light theme (default) */
+  color-scheme: light;
+  --qq-base: #f8fbf8;
+  --qq-surface: #edf4ee;
+  --qq-lift: #e0ece3;
+  --qq-line: #cedcd2;
+  --qq-ink: #14271e;
+  --qq-muted: #4c6659;
+  --qq-green: #126343;
+  --qq-warn: #815006;
+  --qq-critical: #a92e36;
+  --qq-empty: #505e59;
+  --qq-soon: #136075;
+  --qq-focus: #005b46;
+  --qq-focus-on-header: #ffffff;
+  --qq-header: #095341;
+  --qq-header-ink: #ffffff;
+  --qq-header-sub: #dfefe3;
+
+  --background: #f8fbf8;
+  --foreground: #14271e;
+  --card: #f8fbf8;
+  --card-foreground: #14271e;
+  --popover: #edf4ee;
+  --popover-foreground: #14271e;
+  --primary: #095341;
+  --primary-foreground: #ffffff;
+  --secondary: #edf4ee;
+  --secondary-foreground: #14271e;
+  --muted: #edf4ee;
+  --muted-foreground: #4c6659;
+  --accent: #e0ece3;
+  --accent-foreground: #14271e;
+  --destructive: #a92e36;
+  --border: #cedcd2;
+  --input: #cedcd2;
+  --ring: #005b46;
+  --chart-1: #126343;
+  --chart-2: #136075;
+  --chart-3: #815006;
+  --chart-4: #a92e36;
+  --chart-5: #505e59;
+  --sidebar: #edf4ee;
+  --sidebar-foreground: #14271e;
+  --sidebar-primary: #095341;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e0ece3;
+  --sidebar-accent-foreground: #14271e;
+  --sidebar-border: #cedcd2;
+  --sidebar-ring: #005b46;
+  --page-accent: #126343;
+  --green-500: #126343;
+  --yellow-500: #815006;
+  --red-500: #a92e36;
+}
+
+/* macOS uses the system San Francisco stack instead of Segoe UI. */
+html[data-platform="macos"] {
+  --qq-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Helvetica Neue", system-ui, sans-serif;
+  text-rendering: optimizeLegibility;
 }
 
 :root.dark {
-  --background: #1c1c1e;
-  --foreground: #ededed;
-  --card: #1c1c1e;
-  --card-foreground: #ededed;
-  --popover: #2c2c2e;
-  --popover-foreground: #ededed;
-  --primary: #ededed;
-  --primary-foreground: #0a0a0a;
-  --secondary: #252527;
-  --secondary-foreground: #ededed;
-  --muted: #2a2a2c;
-  --muted-foreground: #888888;
-  --accent: #252527;
-  --accent-foreground: #ededed;
-  --destructive: #ef4444;
-  --border: rgba(255, 255, 255, 0.08);
-  --input: rgba(255, 255, 255, 0.08);
-  --ring: #555555;
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: #2a2a2c;
-  --sidebar-foreground: #ededed;
-  --sidebar-primary: #ededed;
-  --sidebar-primary-foreground: #0a0a0a;
-  --sidebar-accent: #2a2a2c;
-  --sidebar-accent-foreground: #ededed;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #555555;
+  /* QuackQuota dark theme */
+  color-scheme: dark;
+  --qq-base: #131d1a;
+  --qq-surface: #192723;
+  --qq-lift: #22362e;
+  --qq-line: #354840;
+  --qq-ink: #f1f8f3;
+  --qq-muted: #a9beb3;
+  --qq-green: #9ce0bc;
+  --qq-warn: #ffd365;
+  --qq-critical: #ffa3a0;
+  --qq-empty: #c0c8c3;
+  --qq-soon: #89dce1;
+  --qq-focus: #c1ffdb;
+  --qq-focus-on-header: #ffffff;
+  --qq-header: #084d3d;
+  --qq-header-ink: #ffffff;
+  --qq-header-sub: #c3e5d5;
 
-  /* Accent highlight (lime) */
-  --page-accent: #BFFF00;
-
-  /* Tailwind green/yellow/red-500 derived from page-accent lime
-     #BFFF00 ≈ oklch(0.93 0.27 128) — hue-rotate, keep chroma family */
-  --green-500: oklch(0.93 0.27 128);
-  --yellow-500: oklch(0.90 0.21 85);
-  --red-500: oklch(0.70 0.24 29);
+  --background: #131d1a;
+  --foreground: #f1f8f3;
+  --card: #131d1a;
+  --card-foreground: #f1f8f3;
+  --popover: #192723;
+  --popover-foreground: #f1f8f3;
+  --primary: #9ce0bc;
+  --primary-foreground: #0d2b21;
+  --secondary: #192723;
+  --secondary-foreground: #f1f8f3;
+  --muted: #192723;
+  --muted-foreground: #a9beb3;
+  --accent: #22362e;
+  --accent-foreground: #f1f8f3;
+  --destructive: #ffa3a0;
+  --border: #354840;
+  --input: #354840;
+  --ring: #c1ffdb;
+  --chart-1: #9ce0bc;
+  --chart-2: #89dce1;
+  --chart-3: #ffd365;
+  --chart-4: #ffa3a0;
+  --chart-5: #c0c8c3;
+  --sidebar: #192723;
+  --sidebar-foreground: #f1f8f3;
+  --sidebar-primary: #9ce0bc;
+  --sidebar-primary-foreground: #0d2b21;
+  --sidebar-accent: #22362e;
+  --sidebar-accent-foreground: #f1f8f3;
+  --sidebar-border: #354840;
+  --sidebar-ring: #c1ffdb;
+  --page-accent: #9ce0bc;
+  --green-500: #9ce0bc;
+  --yellow-500: #ffd365;
+  --red-500: #ffa3a0;
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+
   body {
-    @apply bg-background text-foreground;
+    @apply text-foreground;
+    font-family: var(--qq-font-sans);
+    font-size: 14px;
+    line-height: 1.36;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--qq-focus);
+    outline-offset: 2px;
+  }
+
+  .qq-header :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: var(--qq-focus-on-header);
   }
 }
 
-/* Panel-specific styles for transparent Tauri window */
-html,
-body,
-#root {
-  background: transparent;
+/* QuackQuota panel primitives */
+.qq {
+  font-family: var(--qq-font-sans);
+  font-size: 14px;
+  line-height: 1.36;
+  font-variant-numeric: tabular-nums;
+  color: var(--qq-ink);
+  color-scheme: light;
+}
+
+:root.dark .qq {
+  color-scheme: dark;
+}
+
+.qq-window {
+  border: 1px solid #b1d5bc55;
+  box-shadow: 0 14px 35px #081c1a58;
+}
+
+html[data-platform="macos"] .qq-window {
+  box-shadow: 0 12px 30px #081c1a40, 0 1px 3px #081c1a1f;
+}
+
+.qq-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.qq-tone-normal {
+  --qq-tone: var(--qq-green);
+}
+.qq-tone-near {
+  --qq-tone: var(--qq-critical);
+}
+.qq-tone-out {
+  --qq-tone: var(--qq-empty);
+}
+.qq-tone-soon {
+  --qq-tone: var(--qq-soon);
+}
+.qq-tone-warn {
+  --qq-tone: var(--qq-warn);
+}
+.qq-tone-muted {
+  --qq-tone: var(--qq-muted);
+}
+
+.qq-track {
+  position: relative;
+  display: block;
   overflow: hidden;
-  margin: 0;
-  padding: 0;
+  border-radius: 8px;
+  background: var(--qq-line);
+}
+
+.qq-track-fill {
+  display: block;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--qq-tone, var(--qq-green));
+}
+
+.qq-track-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: block;
+  width: 2px;
+  background: var(--qq-ink);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .qq-track-animate .qq-track-fill {
+    animation: qq-fill-in 0.26s cubic-bezier(0.2, 1, 0.3, 1) both;
+    transform-origin: left;
+  }
+}
+
+@keyframes qq-fill-in {
+  from {
+    transform: scaleX(0.84);
+    opacity: 0.65;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.qq-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--qq-muted) transparent;
+  overscroll-behavior: contain;
+}
+
+/* macOS uses native overlay scrollbars (subtle, no visible track). */
+html[data-platform="macos"] .qq-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
 /* Hide scrollbar track globally */
 .scrollbar-none {
-  scrollbar-width: none;          /* Firefox */
+  scrollbar-width: none;
 }
 .scrollbar-none::-webkit-scrollbar {
-  display: none;                  /* Chrome / Safari / WebKit */
+  display: none;
 }
 
 /* Arrow pointing up toward the tray icon */
@@ -164,53 +345,9 @@ body,
   height: 0;
   border-left: 7px solid transparent;
   border-right: 7px solid transparent;
-  border-bottom: 7px solid var(--border);
+  border-bottom: 7px solid var(--qq-header);
   position: relative;
   flex-shrink: 0;
-}
-.tray-arrow::after {
-  content: "";
-  position: absolute;
-  left: -6px;
-  top: 1.5px;
-  width: 0;
-  height: 0;
-  border-left: 6px solid transparent;
-  border-right: 6px solid transparent;
-  border-bottom: 6px solid var(--card);
-}
-
-/* Border beam for the update button */
-.update-border-beam {
-  position: relative;
-  isolation: isolate;
-}
-.update-border-beam::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: conic-gradient(
-    from var(--beam-angle),
-    transparent 70%,
-    var(--destructive) 90%,
-    transparent 100%
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  animation: beam-rotate 2.5s linear infinite;
-}
-@property --beam-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-@keyframes beam-rotate {
-  to {
-    --beam-angle: 360deg;
-  }
 }
 
 /* Shimmer animation for progress bars refreshing with stale data */
@@ -225,18 +362,26 @@ body,
 .animate-shimmer {
   animation: shimmer 1.5s ease-in-out infinite;
 }
+
 @media (prefers-reduced-motion: reduce) {
   .animate-shimmer {
     animation: none;
   }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
-/* Remove focus rings - this is a menu bar app, not keyboard-navigated */
-*:focus,
-*:focus-visible {
-  outline: none !important;
-  box-shadow: none !important;
-  --tw-ring-shadow: 0 0 #0000 !important;
-  --tw-ring-offset-shadow: 0 0 #0000 !important;
-  border-color: transparent !important;
+@media (forced-colors: active) {
+  .qq-track {
+    border: 1px solid CanvasText;
+  }
+  .qq-track-fill,
+  .qq-bars span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
 }
